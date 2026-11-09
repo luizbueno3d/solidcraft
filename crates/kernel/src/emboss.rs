@@ -256,6 +256,21 @@ fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Regi
         let z0 = (plane.origin - o).dot(axis);
         let s0 = (plane.origin - o).dot(tangent);
         let map2 = |p: Vec2| Vec2::new(s0 + plane.dir_to_world(p).dot(tangent), z0 + plane.dir_to_world(p).dot(axis));
+        // The sketch's frame onto (arc length, height) is a rigid motion, mirrored when the
+        // sketch's x and y turn the other way round the wall.
+        let mirrored = plane.x.dot(tangent) * plane.y.dot(axis) - plane.y.dot(tangent) * plane.x.dot(axis) < 0.0;
+        let map_seg = |s: &Seg2| -> Seg2 {
+            match *s {
+                Seg2::Arc { center, radius, sweep, .. } => {
+                    let c = map2(center);
+                    let from = map2(s.start()) - c;
+                    Seg2::Arc { center: c, radius, start: from.y.atan2(from.x), sweep: if mirrored { -sweep } else { sweep } }
+                }
+                _ => s.map_controls(map2),
+            }
+        };
+        // How finely a wrapped curve is checked against the wall's seam and ends.
+        let check = (r * 1e-3).clamp(1e-6, 0.05);
         let mut count = 0usize;
         // The regions mapped onto the wall as given (their loops' turning may differ from the
         // sketch's): profile numbering follows them.
@@ -267,31 +282,33 @@ fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Regi
                 if count > 4096 {
                     return Err(fail("profile geometry budget"));
                 }
-                if lp.segs.iter().any(|segment| !matches!(segment, Seg2::Line { .. })) {
-                    return Err(fail("only orthogonal line profiles are supported on cylinders"));
-                }
-                if lp.segs.len() < 4 || !lp.is_closed(tol) {
+                if lp.segs.is_empty() || !lp.is_closed(tol) {
                     return Err(fail("profile geometry budget or open loop"));
                 }
+                // A loop of one or two curves (a circle, a slot's ends) is cut into at least
+                // three, so its wrapped edges never run from a corner back to itself.
+                let mut given = lp.segs.clone();
+                while given.len() < 3 {
+                    given = given.iter().flat_map(|s| {
+                        let (a, b) = s.split_half();
+                        [a, b]
+                    }).collect();
+                }
                 let mut segs = Vec::new();
-                for s in &lp.segs {
-                    let Seg2::Line { a, b } = *s else {
-                        return Err(fail("only orthogonal line profiles are supported on cylinders"));
-                    };
-                    if !a.is_finite() || !b.is_finite() || a.len() > 1e7 || b.len() > 1e7 {
+                for s in &given {
+                    if !s.start().is_finite() || !s.end().is_finite() || s.start().len() > 1e7 || s.end().len() > 1e7 {
                         return Err(fail("nonfinite or excessive profile coordinates"));
                     }
-                    let (a, b) = (map2(a), map2(b));
-                    let d = b - a;
-                    if d.len() < tol || (d.x.abs() > tol && d.y.abs() > tol) {
-                        return Err(fail("profile edges must follow the cylinder axis or circumference"));
+                    let m = map_seg(s);
+                    if m.length() < tol {
+                        return Err(fail("profile has an edge of no length"));
                     }
-                    for p in [a, b] {
-                        if p.x / r <= alo + tol / r || p.x / r >= ahi - tol / r || p.y <= lo + tol || p.y >= hi - tol {
+                    for p in m.polyline(check) {
+                        if !p.is_finite() || p.x / r <= alo + tol / r || p.x / r >= ahi - tol / r || p.y <= lo + tol || p.y >= hi - tol {
                             return Err(fail("profile crosses a cylinder seam or endcap boundary"));
                         }
                     }
-                    segs.push(Seg2::Line { a, b });
+                    segs.push(m);
                 }
                 loops.push(Loop2 { segs });
             }
@@ -508,15 +525,44 @@ fn wrapped_loop(lp: &Loop2, r: f64, rr: f64, at: &impl Fn(Vec2, f64) -> Vec3) ->
         else {
             return Err(fail("loop topology"));
         };
-        let circular = (s.end().x - s.start().x).abs() > 1e-10;
-        let eb = if circular { builder::circle_arc(a, b, p3(at(s.mid(), r))) } else { builder::line(a, b) };
-        let et = if circular { builder::circle_arc(c, d, p3(at(s.mid(), rr))) } else { builder::line(c, d) };
+        // A line along the axis stays a line and one round the wall an arc, both with a flat
+        // side; any other curve wraps to a cubic spline through its points on the wall (and the
+        // same spline moved out radially at the top), with a ruled side between the two.
+        let (eb, et, flat) = match *s {
+            Seg2::Line { a: sa, b: sb } if (sb.x - sa.x).abs() <= 1e-10 => (builder::line(a, b), builder::line(c, d), true),
+            Seg2::Line { a: sa, b: sb } if (sb.y - sa.y).abs() <= 1e-10 => {
+                (builder::circle_arc(a, b, p3(at(s.mid(), r))), builder::circle_arc(c, d, p3(at(s.mid(), rr))), true)
+            }
+            _ => {
+                let n = wrap_samples(s, r);
+                let ts: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+                let low: Vec<Vec3> = ts.iter().map(|&t| at(s.point_at(t), r)).collect();
+                let high: Vec<Vec3> = ts.iter().map(|&t| at(s.point_at(t), rr)).collect();
+                let (Some(lc), Some(hc)) = (crate::build::interpolate_cubic(&low), crate::build::interpolate_cubic(&high)) else {
+                    return Err(fail("wrapped curve"));
+                };
+                (mt::Edge::new(a, b, mt::Curve::BSplineCurve(lc)), mt::Edge::new(c, d, mt::Curve::BSplineCurve(hc)), false)
+            }
+        };
         let w: mt::Wire = vec![eb.clone(), rb.clone(), et.inverse(), ra.inverse()].into();
-        walls.push(builder::try_attach_plane(&[w]).map_err(|e| fail(&e.to_string()))?);
+        walls.push(if flat {
+            builder::try_attach_plane(&[w]).map_err(|e| fail(&e.to_string()))?
+        } else {
+            let surface = mt::BSplineSurface::homotopy(eb.oriented_curve().lift_up(), et.oriented_curve().lift_up());
+            mt::Face::try_new(vec![w], mt::Surface::NurbsSurface(mt::NurbsSurface::new(surface))).map_err(|e| fail(&e.to_string()))?
+        });
         be.push(eb);
         te.push(et);
     }
     Ok((be.into(), te.into(), walls))
+}
+
+/// How many spans a wrapped curve's spline gets: enough for its own bends (a chord error of
+/// about a thousandth of the radius) and for the wall's turn under it (one span per 3°).
+fn wrap_samples(s: &Seg2, r: f64) -> usize {
+    let bends = s.polyline((r * 1e-3).clamp(1e-5, 0.02)).len().saturating_sub(1);
+    let turn = ((s.end().x - s.start().x).abs().max((s.mid().x - s.start().x).abs() * 2.0) / r / 3f64.to_radians()).ceil() as usize;
+    (bends * 2).max(turn).clamp(6, 256)
 }
 
 fn validate_profiles(regions: &[Region2], tol: f64) -> Result<()> {
@@ -722,6 +768,45 @@ mod tests {
     }
 
     #[test]
+    fn any_profile_wraps_round_the_wall_with_radial_depth() {
+        let body = crate::cylinder(Vec3::ZERO, Vec3::Z, 10., 20.).unwrap();
+        let before = body.tessellate_with(1e-4, true).unwrap().measure().volume;
+        let circle = Region2 { outer: Loop2::circle(Vec2::new(0., 7.5), 2.), holes: vec![] };
+        let slanted = Region2 { outer: Loop2::polygon(&[Vec2::new(-3., 4.), Vec2::new(1., 5.), Vec2::new(3., 12.), Vec2::new(-1., 11.)]), holes: vec![] };
+        let ring = Region2 { outer: Loop2::circle(Vec2::new(0., 10.), 4.), holes: vec![Loop2::circle(Vec2::new(0., 10.), 2.)] };
+        let curvy = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line { a: Vec2::new(-4., 3.), b: Vec2::new(4., 3.) },
+                    Seg2::Cubic { p0: Vec2::new(4., 3.), p1: Vec2::new(6., 8.), p2: Vec2::new(2., 12.), p3: Vec2::new(4., 16.) },
+                    Seg2::Line { a: Vec2::new(4., 16.), b: Vec2::new(-4., 16.) },
+                    Seg2::Arc { center: Vec2::new(-4., 9.5), radius: 6.5, start: std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::PI },
+                ],
+            },
+            holes: vec![],
+        };
+        // Clear of the wall's seam, a little round from the sketch's x = -9.6.
+        let curvy = Region2 { outer: Loop2 { segs: curvy.outer.segs.iter().map(|s| s.map_controls(|p| p + Vec2::new(5., 0.))).map(|s| match s { Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: center + Vec2::new(5., 0.), radius, start, sweep }, s => s }).collect() }, holes: vec![] };
+        for (profile, name) in [(circle, "circle"), (slanted, "slanted"), (ring, "ring"), (curvy, "curvy")] {
+            for depth in [1., -0.5] {
+                let result = emboss_cylinder(&body, &plane(), std::slice::from_ref(&profile), depth)
+                    .unwrap_or_else(|e| panic!("{name} {depth}: {e}"));
+                assert_eq!(result.shell_count(), 1, "{name}");
+                assert!(result.validity().is_empty(), "{name}: {:?}", result.validity());
+                let after = result.tessellate_with(1e-4, true).unwrap().measure().volume;
+                // Radial depth over a wall of radius 10: the profile's area grows by (1 + d/20).
+                let want = profile.area().abs() * (depth + depth * depth / 20.0);
+                assert!((after - before - want).abs() < want.abs() * 0.01 + 0.02, "{name} {depth}: {} vs {want}", after - before);
+                let point = |s: f64, z: f64, rad: f64| (-Vec3::X * (s / 10.0_f64).sin() + Vec3::Y * (s / 10.0_f64).cos()) * rad + Vec3::Z * z;
+                let mesh = result.tessellate_with(0.001, true).unwrap();
+                let inside = profile.interior_point();
+                let probe = point(inside.x, inside.y, 10.0 + depth / 2.);
+                assert_eq!(mesh.contains(probe), depth > 0., "{name} {depth}");
+            }
+        }
+    }
+
+    #[test]
     fn sleeve_depth_and_hostile_profiles_refuse_changes_atomically() {
         let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 10., 20.).unwrap();
         let inner = crate::cylinder(-Vec3::Z, Vec3::Z, 8., 22.).unwrap();
@@ -731,13 +816,11 @@ mod tests {
         let before = crate::step_export(&[&sleeve], "unchanged").unwrap();
         let mut cap = profile();
         cap.outer = Loop2::polygon(&[Vec2::new(-2., 19.), Vec2::new(2., 19.), Vec2::new(2., 21.), Vec2::new(-2., 21.)]);
-        let circle = Region2 { outer: Loop2::circle(Vec2::new(0., 7.5), 1.), holes: vec![] };
         let mut crossing = profile();
         crossing.outer = Loop2::polygon(&[Vec2::new(-2., 5.), Vec2::new(2., 10.), Vec2::new(-2., 10.), Vec2::new(2., 5.)]);
         for (profiles, d) in [
             (vec![profile()], -2.),
             (vec![cap], 1.),
-            (vec![circle], 1.),
             (vec![crossing], 1.),
             (vec![profile()], f64::NAN),
             (vec![profile(); 65], 1.),

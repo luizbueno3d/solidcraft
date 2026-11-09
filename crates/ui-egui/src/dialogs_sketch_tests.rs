@@ -214,6 +214,36 @@ fn create_sketch_uses_card_and_still_starts_immediately_on_plane_pick() {
     assert!(h.app.session.active_sketch.is_some());
 }
 
+/// New Sketch takes a cylinder's side: the sketch lies on the plane touching it where it was
+/// clicked, and Extrude on its profiles opens Emboss, which wraps them round the wall.
+#[test]
+fn create_sketch_on_a_cylinder_s_side_and_extrude_wraps_it_round() {
+    let mut h = Harness::new();
+    h.app.run("solid.cylinder", json!({"radius":10,"height":20,"body_name":"Drum"})).unwrap();
+    h.app.run("view.set", json!({"view":"front"})).ok();
+    h.frames(3);
+    h.app.start("sketch.create");
+    h.frames(4);
+    assert_eq!(h.app.dialog.as_ref().unwrap().inputs[0].accept, super::PLANES | super::FACES);
+    h.step(&json!({"click":{"world":[0,-10,10]}})).unwrap();
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().map(|d| &d.error));
+    let id = h.app.session.active_sketch.expect("a sketch on the cylinder's side");
+    let feature = h.app.session.doc.feature(id).unwrap();
+    assert!(matches!(&feature.kind, FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { .. }, .. }), "{:?}", feature.kind);
+    h.app.run("sketch.circle.center", json!({"center":[0,0],"radius":2})).unwrap();
+    h.app.start("solid.extrude");
+    h.frames(3);
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { .. })), "Extrude opens Emboss");
+    // A sketch on a flat face still extrudes.
+    h.app.dialog = None;
+    h.app.run("sketch.finish", json!({})).ok();
+    h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+    h.app.run("sketch.circle.center", json!({"center":[30,0],"radius":2})).unwrap();
+    h.app.start("solid.extrude");
+    h.frames(3);
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Extrude { .. })));
+}
+
 #[test]
 fn intersect_dialog_filters_geometry_or_whole_bodies_and_controls_projection_link() {
     let mut h = Harness::new();

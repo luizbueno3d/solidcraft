@@ -827,10 +827,15 @@ impl Dialog {
     }
 
     pub fn for_command(app: &SolveApp, id: &str) -> Option<Dialog> {
+        // Profiles sketched on a cylinder's side extrude by wrapping round it, as Emboss does.
+        if id == "solid.extrude" && wraps_round_a_cylinder(&app.session) {
+            return Self::for_command(app, "solid.emboss");
+        }
         let s = &app.session;
         let has_bodies = !s.world_state().bodies.is_empty();
         let mut d = match id {
-            "sketch.create" => Dialog::new(Kind::Sketch, vec![SelInput::new("Plane", PLANES | PLANAR_FACES, false)]),
+            // Any face: a curved one is sketched on where it is clicked, on the plane touching it.
+            "sketch.create" => Dialog::new(Kind::Sketch, vec![SelInput::new("Plane", PLANES | FACES, false)]),
             "sketch.intersect" => {
                 let bodies = s.selection.iter().any(|sel| matches!(sel, Sel::Body { .. }));
                 Dialog::new(
@@ -1880,6 +1885,25 @@ fn outermost_profiles(profiles: &[solidcraft_engine::sketch::Profile]) -> impl I
     (0..profiles.len()).filter(move |&i| profiles.get(i).is_some_and(|p| !holes.contains(&key(&p.outer_curves))))
 }
 
+/// Whether the sketch Extrude would take its profiles from (the picked profiles', the active
+/// sketch, else the last one no feature uses yet) was started on a cylinder's side: on the plane
+/// touching it, so its profiles wrap round the wall instead of standing off it flat.
+fn wraps_round_a_cylinder(s: &Session) -> bool {
+    let picked = s.selection.iter().find_map(|sel| match sel {
+        Sel::Profile { sketch, .. } => Some(*sketch),
+        _ => None,
+    });
+    let sketch = picked.or(s.active_sketch).or_else(|| {
+        s.doc.features.iter().rev().find(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).filter(|&id| !profiles_used(s, id))
+    });
+    let Some(FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. }) =
+        sketch.and_then(|id| s.doc.feature(id)).map(|f| &f.kind)
+    else {
+        return false;
+    };
+    face.is_cylinder_face(&s.model.state())
+}
+
 /// Profiles of the sketch a feature would use, when there is just one: the active sketch's, else
 /// the last sketch's while no feature builds from it yet. A used profile (a cube's sketch on its
 /// bottom face) is only taken when it is picked.
@@ -2385,6 +2409,8 @@ fn hint(inp: &SelInput) -> &'static str {
         "click an axis, a sketch line, a straight or circular edge, or a cylinder face"
     } else if a & EDGES != 0 {
         "click edges or faces"
+    } else if a & PLANES != 0 && a & FACES != 0 {
+        "click a plane or a face, flat or round"
     } else if a & PLANES != 0 {
         "click a plane or planar face"
     } else if a & AXES != 0 {

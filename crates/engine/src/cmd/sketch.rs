@@ -734,7 +734,11 @@ pub(super) fn plane_ref(s: &Session, p: &Value, cmd: &str) -> Result<PlaneRef> {
         Some(v @ (Value::String(_) | Value::Number(_))) => super::features::plane_param(s, Some(v), cmd)?,
         Some(v @ Value::Object(o)) => {
             if o.contains_key("face") {
-                face::capture(s, v, cmd)?
+                match face::capture(s, v, cmd) {
+                    Ok(plane) => plane,
+                    // No flat face there: a curved one is sketched on where it was picked.
+                    Err(e) => face::curved(s, v, cmd)?.ok_or(e)?,
+                }
             } else {
                 // A missing origin is the world origin; one that is given but is not three numbers
                 // (an expression, a number with a unit) is an error, not a silent [0, 0, 0].

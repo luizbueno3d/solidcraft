@@ -761,6 +761,27 @@ pub(crate) fn resolve_geo_plane(ctx: &Ctx, p: &PlaneRef) -> Result<Plane> {
 }
 
 impl GeoRef {
+    /// A picked face that is a cylinder's side now: what a sketch on the plane touching it can
+    /// wrap its profiles round (Emboss).
+    pub fn is_cylinder_face(&self, st: &ModelState) -> bool {
+        matches!(self.face_surface(st), Some(FaceSurface::Cylinder { .. }))
+    }
+
+    /// A picked face that is round now (a cylinder, cone, sphere or torus), not flat.
+    pub fn is_round_face(&self, st: &ModelState) -> bool {
+        matches!(
+            self.face_surface(st),
+            Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. } | FaceSurface::Sphere { .. } | FaceSurface::Torus { .. })
+        )
+    }
+
+    fn face_surface(&self, st: &ModelState) -> Option<FaceSurface> {
+        match self {
+            GeoRef::Face { at, name } => face_of(st, *at, name).ok().and_then(|(b, index, _)| kernel::face_surface(&b.body, index)),
+            _ => None,
+        }
+    }
+
     /// Where a picked edge or face is now, found the way evaluation finds it (by its persistent
     /// name, else at the picked point): a point on it. `None` for other references and for an
     /// edge or face that is gone.

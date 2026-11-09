@@ -226,6 +226,32 @@ fn capture_impl(s: &Session, value: &Value, cmd: &str, internal: bool) -> Result
     Ok(PlaneRef::Face { plane, at, name, anchor })
 }
 
+/// A pick on a curved face (a cylinder, cone, sphere or torus) that [`capture`] turned down
+/// for having no flat face there: a sketch on the plane touching that face where it was picked,
+/// x round the face and y along its axis, so a profile drawn there can be wrapped back onto a
+/// cylinder (Emboss). `None` when the point is on no curved face either.
+pub(in crate::cmd) fn curved(s: &Session, value: &Value, cmd: &str) -> Result<Option<PlaneRef>> {
+    let FacePickForm { point, fixed, .. } = face_pick_form(value).map_err(|why| bad(cmd, why))?;
+    if fixed {
+        return Ok(None);
+    }
+    let doc = s.placed_document();
+    let author_path = s.active_occurrence_path.clone().unwrap_or_else(|| doc.first_path(s.active_component));
+    let author_frame = EmbossFace::component_frame(&doc, s.active_component, &author_path)?;
+    let author_inverse = mat_inverse(&author_frame).ok_or_else(|| bad(cmd, "invalid sketch author frame"))?;
+    let at = apply_point(&author_inverse, point);
+    let state = s.model.state();
+    let mut face = solidcraft_doc::construct::GeoRef::Face { at, name: None };
+    face.name_picks(&state);
+    // A flat face [`capture`] turned down keeps its own refusal (and its fixed-plane offer).
+    if !face.is_round_face(&state) {
+        return Ok(None);
+    }
+    let plane = PlaneRef::Tangent { face: Box::new(face), at };
+    let (vals, _) = s.doc.param_values();
+    Ok(s.doc.resolve_plane_in(&vals, &plane, 0, Some(&state)).is_ok().then_some(plane))
+}
+
 /// The sole durable face attachment beneath an offset/angle wrapper.
 pub(in crate::cmd) fn anchor(mut plane: &PlaneRef) -> Option<&solidcraft_doc::FaceAnchor> {
     loop {

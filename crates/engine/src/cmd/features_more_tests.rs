@@ -571,13 +571,52 @@ fn cylinder_deboss_is_connected_and_unsupported_profile_failure_is_atomic() {
     assert_eq!(s.model.state().body("Sleeve").unwrap().body.shell_count(), 1);
     let mut bad = cylinder_badge();
     run(&mut bad, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[-1,0,0],"y_dir":[0,0,1]},"name":"Circle Badge"}));
-    run(&mut bad, "sketch.circle.center", json!({"center":[0,7.5],"radius":1}));
+    // Over the top end of the wall: still refused.
+    run(&mut bad, "sketch.circle.center", json!({"center":[0,19.5],"radius":1}));
     run(&mut bad, "sketch.finish", json!({}));
     let saved = bad.doc.to_json();
     let v = exact_cylinder_volume(&bad);
     assert!(bad.execute("solid.emboss", &json!({"sketch":"Circle Badge","face":[0,10,7.5],"depth":1,"targets":["Sleeve"]})).is_err());
     assert_eq!(bad.doc.to_json(), saved);
     assert_eq!(exact_cylinder_volume(&bad), v);
+}
+
+/// A sketch started on a cylinder's side lies on the plane touching it there (x round the wall,
+/// y up its axis), and text and curves drawn on it wrap round the wall with Emboss.
+#[test]
+fn a_sketch_on_a_cylinder_s_side_wraps_text_and_curves_round_it() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius":"10 mm","height":"20 mm","body_name":"Drum"}));
+    let volume = |s: &Session| s.model.state().body("Drum").unwrap().body.tessellate_with(1e-4, true).unwrap().measure().volume;
+    let before = volume(&s);
+    run(&mut s, "sketch.create", json!({"plane":{"face":[0,10,10]},"name":"Label"}));
+    let sketch = s.doc.find_feature("Label").unwrap().clone();
+    assert!(matches!(&sketch.kind, solidcraft_doc::FeatureKind::Sketch { plane: solidcraft_doc::PlaneRef::Tangent { .. }, .. }), "{:?}", sketch.kind);
+    run(&mut s, "sketch.text", json!({"text":"Hi","at":[-5,-3],"height":6}));
+    run(&mut s, "sketch.circle.center", json!({"center":[6,0],"radius":1.5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let state = s.model.state().clone();
+    let ss = state.sketch(sketch.id).unwrap();
+    let plane = ss.plane;
+    assert!((plane.origin - solidcraft_geom::Vec3::new(0., 10., 10.)).len() < 1e-6, "{plane:?}");
+    assert!(plane.y.z > 0.999, "y runs up the axis: {plane:?}");
+    let area: f64 = solidcraft_doc::select_profiles(ss, &solidcraft_doc::ProfileSel::All).unwrap().iter().map(|r| r.area().abs()).sum();
+    assert!(area > 7.0, "{area}");
+    run(&mut s, "solid.emboss", json!({"sketch":"Label","profiles":"all","depth":1,"name":"Raised Label"}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+    let grown = volume(&s) - before;
+    assert!((grown - area * 1.05).abs() < area * 0.02, "{grown} vs {}", area * 1.05);
+    assert_eq!(s.model.state().body("Drum").unwrap().body.shell_count(), 1);
+    // The circle stands 1 mm proud of the wall, 6 mm round it.
+    let mesh = s.model.state().body("Drum").unwrap().body.tessellate_with(0.001, true).unwrap();
+    assert!(mesh.contains(solidcraft_geom::Vec3::new(-10.5 * 0.6_f64.sin(), 10.5 * 0.6_f64.cos(), 10.)));
+    // It saves and rebuilds the same.
+    let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+    loaded.refresh();
+    assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{:?}", loaded.model.results);
+    assert!((volume(&loaded) - before - grown).abs() < 1e-3);
+    // A pick off every face is still refused.
+    assert!(s.execute("sketch.create", &json!({"plane":{"face":[50,50,50]}})).is_err());
 }
 
 #[test]
@@ -1097,7 +1136,7 @@ fn cylinder_auto_inference_retains_selected_holes_and_nested_islands() {
 }
 
 #[test]
-fn cylinder_auto_inference_refuses_ambiguity_curves_and_seam_crossing_atomically() {
+fn cylinder_auto_inference_refuses_ambiguity_and_seam_or_end_crossing_atomically() {
     let mut s = cylinder_badge();
     run(&mut s, "solid.cylinder", json!({"radius":10,"height":20,"body_name":"Coincident"}));
     let before = s.doc.to_json();
@@ -1106,11 +1145,13 @@ fn cylinder_auto_inference_refuses_ambiguity_curves_and_seam_crossing_atomically
     assert_eq!(s.doc.to_json(), before);
     run(&mut s, "solid.emboss", json!({"sketch":"Badge","depth":1,"targets":["Sleeve"]}));
     assert!(matches!(&s.doc.features.last().unwrap().kind,solidcraft_doc::FeatureKind::Emboss{face:Some(face),..} if face.body=="Sleeve"));
-    for circle in [false, true] {
+    // A circle wraps round the wall now; one crossing the wall's top end, or a rectangle
+    // round its seam, is still refused and changes nothing.
+    for over_the_end in [false, true] {
         let mut s = cylinder_badge();
         run(&mut s, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[-1,0,0],"y_dir":[0,0,1]},"name":"Unsupported"}));
-        if circle {
-            run(&mut s, "sketch.circle.center", json!({"center":[0,7.5],"radius":1}));
+        if over_the_end {
+            run(&mut s, "sketch.circle.center", json!({"center":[0,19.5],"radius":1}));
         } else {
             run(&mut s, "sketch.rectangle.two_point", json!({"p0":[-20,5],"p1":[20,10]}));
         }
@@ -1118,10 +1159,15 @@ fn cylinder_auto_inference_refuses_ambiguity_curves_and_seam_crossing_atomically
         let before = s.doc.to_json();
         let volume = exact_cylinder_volume(&s);
         let error = s.execute("solid.emboss", &json!({"sketch":"Unsupported","depth":1})).unwrap_err().to_string();
-        assert!(error.contains(if circle { "orthogonal line" } else { "seam" }), "{error}");
+        assert!(error.contains(if over_the_end { "endcap" } else { "seam" }), "{error}");
         assert_eq!(s.doc.to_json(), before);
         assert_eq!(exact_cylinder_volume(&s), volume);
     }
+    let mut s = cylinder_badge();
+    run(&mut s, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[-1,0,0],"y_dir":[0,0,1]},"name":"Round"}));
+    run(&mut s, "sketch.circle.center", json!({"center":[0,15],"radius":1}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.emboss", json!({"sketch":"Round","depth":1,"targets":["Sleeve"]}));
 }
 
 /// The design from #396: a loft from a Ø12 circle on a 40 × 30 × 20 box's top to a hexagon 15 up.
