@@ -1,32 +1,52 @@
 {
   "en": {
-    "click a plane or a face, flat or round": "click a plane or a face, flat or round"
+    "click a plane or a face, flat or round": "click a plane or a face, flat or round",
+    "ui.emboss_wrap_any_note": "Profiles on a sketch touching a cylinder's side wrap round it, up to half way. Pick a wall to choose a target.",
+    "ui.palette_wrap_round": "Wrap round the face"
   },
   "ar": {
-    "click a plane or a face, flat or round": "انقر على مستوى أو وجه، مستوٍ أو دائري"
+    "click a plane or a face, flat or round": "انقر على مستوى أو وجه، مستوٍ أو دائري",
+    "ui.emboss_wrap_any_note": "الأشكال في رسم يلامس جانب أسطوانة تلتف حوله حتى نصف المحيط. اختر جدارًا لتحديد الهدف.",
+    "ui.palette_wrap_round": "لفّ حول الوجه"
   },
   "de": {
-    "click a plane or a face, flat or round": "Ebene oder Fläche anklicken, eben oder rund"
+    "click a plane or a face, flat or round": "Ebene oder Fläche anklicken, eben oder rund",
+    "ui.emboss_wrap_any_note": "Profile auf einer Skizze, die die Mantelfläche eines Zylinders berührt, werden um ihn gewickelt, bis zur Hälfte des Umfangs. Wählen Sie eine Wand als Ziel.",
+    "ui.palette_wrap_round": "Um die Fläche wickeln"
   },
   "es": {
-    "click a plane or a face, flat or round": "hacer clic en un plano o una cara, plana o redonda"
+    "click a plane or a face, flat or round": "hacer clic en un plano o una cara, plana o redonda",
+    "ui.emboss_wrap_any_note": "Los perfiles de un boceto tangente al lateral de un cilindro se enrollan a su alrededor, hasta media vuelta. Elija una pared como destino.",
+    "ui.palette_wrap_round": "Enrollar alrededor de la cara"
   },
   "fr": {
-    "click a plane or a face, flat or round": "cliquer sur un plan ou une face, plane ou ronde"
+    "click a plane or a face, flat or round": "cliquer sur un plan ou une face, plane ou ronde",
+    "ui.emboss_wrap_any_note": "Les profils d'une esquisse tangente au côté d'un cylindre s'enroulent autour, jusqu'à un demi-tour. Choisissez une paroi comme cible.",
+    "ui.palette_wrap_round": "Enrouler autour de la face"
   },
   "he": {
-    "click a plane or a face, flat or round": "לחצו על מישור או על פאה, שטוחה או מעוגלת"
+    "click a plane or a face, flat or round": "לחצו על מישור או על פאה, שטוחה או מעוגלת",
+    "ui.emboss_wrap_any_note": "פרופילים בסקיצה המשיקה לדופן גליל נכרכים סביבו, עד חצי היקף. בחרו דופן כדי לקבוע יעד.",
+    "ui.palette_wrap_round": "כריכה סביב הפאה"
   },
   "it": {
-    "click a plane or a face, flat or round": "fare clic su un piano o una faccia, piana o tonda"
+    "click a plane or a face, flat or round": "fare clic su un piano o una faccia, piana o tonda",
+    "ui.emboss_wrap_any_note": "I profili di uno schizzo tangente al fianco di un cilindro si avvolgono attorno ad esso, fino a mezzo giro. Scegli una parete come destinazione.",
+    "ui.palette_wrap_round": "Avvolgi attorno alla faccia"
   },
   "ja": {
-    "click a plane or a face, flat or round": "平面か面（平らでも丸くても）をクリック"
+    "click a plane or a face, flat or round": "平面か面（平らでも丸くても）をクリック",
+    "ui.emboss_wrap_any_note": "円柱の側面に接するスケッチのプロファイルは、半周まで側面に巻き付きます。対象を選ぶには壁面をクリックします。",
+    "ui.palette_wrap_round": "面に巻き付ける"
   },
   "vi": {
-    "click a plane or a face, flat or round": "nhấp vào một mặt phẳng hoặc một mặt, phẳng hay cong"
+    "click a plane or a face, flat or round": "nhấp vào một mặt phẳng hoặc một mặt, phẳng hay cong",
+    "ui.emboss_wrap_any_note": "Các biên dạng trên bản phác tiếp xúc với mặt bên hình trụ sẽ quấn quanh nó, tối đa nửa vòng. Chọn một thành để đặt mục tiêu.",
+    "ui.palette_wrap_round": "Quấn quanh mặt"
   },
   "zh": {
-    "click a plane or a face, flat or round": "单击平面或面（平面或圆面均可）"
+    "click a plane or a face, flat or round": "单击平面或面（平面或圆面均可）",
+    "ui.emboss_wrap_any_note": "与圆柱侧面相切的草图上的轮廓会沿侧面包覆，最多半圈。单击壁面可选择目标。",
+    "ui.palette_wrap_round": "包覆到面上"
   }
 }

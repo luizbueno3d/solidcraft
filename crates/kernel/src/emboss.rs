@@ -111,14 +111,8 @@ pub fn infer_cylinder_emboss(body: &Body, plane: &Plane, regions: &[Region2], de
                     if !profile_interval_overlaps(plane, regions, o, a.cross(radial), -std::f64::consts::PI * r, std::f64::consts::PI * r)? {
                         continue;
                     }
-                    if let Some((lo, hi)) = wall_angles(face, o, a, radial, a.cross(radial), tol) {
-                        if lo >= -tol / r || hi <= tol / r {
-                            continue;
-                        }
-                        if !profile_interval_overlaps(plane, regions, o, a.cross(radial), lo * r, hi * r)? {
-                            continue;
-                        }
-                    }
+                    // Where the wall's faces meet (its seams) does not matter here: a sketch
+                    // may touch the wall on a seam, and the profile is laid clear of them.
                     let relevant = match face_axial_bounds(face, o, a)? {
                         Some((lo, hi)) => profile_interval_overlaps(plane, regions, o, a, lo, hi)?,
                         None => true,
@@ -163,17 +157,26 @@ pub fn has_cylinder_emboss_wall(body: &Body) -> Result<bool> {
 /// How far a wrapped profile may reach round the wall: a little under half way.
 const HALF_WAY: f64 = std::f64::consts::PI - 0.05;
 
-/// A complete round wall is the same all the way round, and its faces' seams could lie anywhere:
-/// when the profile does not fit inside one of the wall's faces as they lie, the body turned
-/// about its axis so that a face is centred under the profile. `None`: no turn is needed (or the
-/// body is not one this could help; the caller's own checks say why).
-fn seams_clear_of_profile(body: &Body, plane: &Plane, regions: &[Region2]) -> Result<Option<Body>> {
+/// How a round wall's faces have to turn about its axis to lie clear of a profile.
+struct SeamTurn {
+    turn: f64,
+    o: Vec3,
+    axis: Vec3,
+    /// The wall's faces, by index.
+    walls: Vec<usize>,
+}
+
+/// A round wall's faces meet at seams that could lie anywhere round it: when the profile does
+/// not fit inside one of the wall's faces as they lie, the turn about the axis that centres a
+/// face under the profile. `None`: no turn is needed (or the body is not one this could help;
+/// the caller's own checks say why).
+fn seam_turn(body: &Body, plane: &Plane, regions: &[Region2]) -> Result<Option<SeamTurn>> {
     let tol = (body.size() * 1e-8).max(1e-8);
     let normal = plane.normal();
     let mut wall = None;
     let mut faces = Vec::new();
-    for face in body.solid.face_iter().take(17) {
-        let Some(surface) = surf_of(face, tol) else { return Ok(None) };
+    for (index, face) in body.solid.face_iter().enumerate().take(4097) {
+        let Some(surface) = surf_of(face, tol) else { continue };
         if wall.is_none()
             && let Surf::Cylinder { o, a, r, convex: true } = surface
             && normal.dot(a).abs() <= 1e-8
@@ -181,7 +184,7 @@ fn seams_clear_of_profile(body: &Body, plane: &Plane, regions: &[Region2]) -> Re
         {
             wall = Some((o, a, r));
         }
-        faces.push((face, surface));
+        faces.push((index, face, surface));
     }
     let Some((o, axis, r)) = wall else { return Ok(None) };
     let Some(radial) = normal.normalized() else { return Ok(None) };
@@ -210,7 +213,8 @@ fn seams_clear_of_profile(body: &Body, plane: &Plane, regions: &[Region2]) -> Re
     let centre = (lo + hi) / 2.0;
     let margin = 1e-6 + tol / r;
     let mut nearest: Option<(f64, f64)> = None;
-    for (face, surface) in &faces {
+    let mut walls = Vec::new();
+    for (index, face, surface) in &faces {
         let Surf::Cylinder { o: fo, a: fa, r: fr, convex: true } = *surface else { continue };
         if fa.dot(axis).abs() < 1.0 - 1e-8 || (fo - o - axis * (fo - o).dot(axis)).len() > tol * 10.0 || (fr - r).abs() > tol * 10.0 {
             continue;
@@ -219,6 +223,7 @@ fn seams_clear_of_profile(body: &Body, plane: &Plane, regions: &[Region2]) -> Re
             continue;
         }
         let Some((a0, a1)) = wall_angles(face, o, axis, radial, tangent, tol) else { continue };
+        walls.push(*index);
         let mid = unwrap((a0 + a1) / 2.0, centre);
         let half = (a1 - a0) / 2.0;
         if mid - half + margin < lo && hi < mid + half - margin {
@@ -228,12 +233,140 @@ fn seams_clear_of_profile(body: &Body, plane: &Plane, regions: &[Region2]) -> Re
             nearest = Some(((mid - centre).abs(), centre - mid));
         }
     }
-    match nearest {
-        Some((_, turn)) => crate::ops::transform(body, Vec3::ZERO, o, axis, turn).map(Some),
-        None => Ok(None),
-    }
+    Ok(nearest.map(|(_, turn)| SeamTurn { turn, o, axis, walls }))
 }
 
+/// Turn the two faces of a round wall about its axis within the body's faces: the wall keeps
+/// its shape and only its seams move. The faces the wall ends on (a flat end, the plate a boss
+/// stands on) get the turned circles in place of the old ones. `false`, with nothing changed,
+/// when the wall is not two faces between two whole circles that this can do it for.
+fn reseam(faces: &mut [mt::Face], turn: &SeamTurn) -> Result<bool> {
+    let [w0, w1] = turn.walls[..] else { return Ok(false) };
+    let (Some(f0), Some(f1)) = (faces.get(w0), faces.get(w1)) else { return Ok(false) };
+    let ring: mt::Shell = vec![f0.clone(), f1.clone()].into();
+    let axis = mt::Vector3::new(turn.axis.x, turn.axis.y, turn.axis.z);
+    let turned: mt::Shell = builder::rotated(&ring, p3(turn.o), axis, mt::Rad(turn.turn));
+    // Each of the wall's edges with its turned copy: two seams the faces share, four arcs.
+    let mut pairs: Vec<(mt::Edge, mt::Edge)> = Vec::new();
+    for (old, new) in ring.face_iter().zip(turned.face_iter()) {
+        for (ow, nw) in old.absolute_boundaries().iter().zip(new.absolute_boundaries()) {
+            for (oe, ne) in ow.edge_iter().zip(nw.edge_iter()) {
+                if !pairs.iter().any(|(e, _)| e.is_same(oe)) {
+                    pairs.push((oe.clone(), ne.clone()));
+                }
+            }
+        }
+    }
+    if pairs.len() != 6 {
+        return Ok(false);
+    }
+    let image = |edge: &mt::Edge| pairs.iter().find(|(old, _)| old.is_same(edge)).map(|(old, new)| if old.orientation() == edge.orientation() { new.clone() } else { new.inverse() });
+    let mut replaced: Vec<(usize, mt::Face)> = Vec::new();
+    for (index, face) in faces.iter().enumerate() {
+        if index == w0 || index == w1 {
+            continue;
+        }
+        let mut wires = Vec::new();
+        let mut touched = false;
+        for wire in face.absolute_boundaries() {
+            let images: Vec<Option<mt::Edge>> = wire.edge_iter().map(&image).collect();
+            if images.iter().all(Option::is_none) {
+                wires.push(wire.clone());
+            } else if images.iter().all(Option::is_some) {
+                touched = true;
+                wires.push(images.into_iter().flatten().collect::<Vec<_>>().into());
+            } else {
+                // The circle runs on into other edges: its seam points cannot move.
+                return Ok(false);
+            }
+        }
+        if touched {
+            let mut rebuilt = mt::Face::try_new(wires, face.surface()).map_err(|e| fail(&e.to_string()))?;
+            if !face.orientation() {
+                rebuilt.invert();
+            }
+            replaced.push((index, rebuilt));
+        }
+    }
+    for (index, face) in replaced {
+        if let Some(slot) = faces.get_mut(index) {
+            *slot = face;
+        }
+    }
+    for (index, face) in [w0, w1].into_iter().zip(turned.face_iter()) {
+        if let Some(slot) = faces.get_mut(index) {
+            *slot = face.clone();
+        }
+    }
+    Ok(true)
+}
+
+
+/// Whether every face of the body is a cylinder about one axis or a flat end square to it: a
+/// cylinder or a tube, the same all the way round.
+fn round_all_the_way(body: &Body) -> bool {
+    let tol = (body.size() * 1e-8).max(1e-8);
+    let mut frame: Option<(Vec3, Vec3)> = None;
+    let mut flat = Vec::new();
+    for face in body.solid.face_iter().take(17) {
+        match surf_of(face, tol) {
+            Some(Surf::Cylinder { o, a, .. }) => match frame {
+                None => frame = Some((o, a)),
+                Some((fo, fa)) => {
+                    if fa.dot(a).abs() < 1.0 - 1e-8 || (o - fo - fa * (o - fo).dot(fa)).len() > tol * 10.0 {
+                        return false;
+                    }
+                }
+            },
+            Some(Surf::Plane { n, .. }) => flat.push(n),
+            _ => return false,
+        }
+    }
+    body.solid.face_iter().take(17).count() <= 16 && frame.is_some_and(|(_, a)| flat.iter().all(|n| n.dot(a).abs() > 1.0 - 1e-8))
+}
+
+/// Sinking a profile into a round wall of a larger body takes material from under the wall
+/// only: refused when anything else of the body (a bore, a pocket from the other side) reaches
+/// into what would be taken away. Checked on the body's display points, so a guard, not a proof.
+#[allow(clippy::too_many_arguments)]
+fn sunk_band_is_clear(body: &Body, plane: &Plane, regions: &[Region2], wall: usize, o: Vec3, axis: Vec3, r: f64, rr: f64, tangent: Vec3) -> Result<()> {
+    let radial = plane.normal().normalized().ok_or_else(|| fail("radial frame"))?;
+    let s0 = (plane.origin - o).dot(tangent);
+    let z0 = (plane.origin - o).dot(axis);
+    let (mut slo, mut shi, mut zlo, mut zhi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let fine = (r * 1e-2).clamp(1e-6, 0.5);
+    for segment in regions.iter().flat_map(|region| &region.outer.segs) {
+        for p in segment.polyline(fine) {
+            let w = plane.dir_to_world(p);
+            slo = slo.min(s0 + w.dot(tangent));
+            shi = shi.max(s0 + w.dot(tangent));
+            zlo = zlo.min(z0 + w.dot(axis));
+            zhi = zhi.max(z0 + w.dot(axis));
+        }
+    }
+    let mesh = body.tessellate((body.size() * 1e-3).max(1e-4))?;
+    let centre = (slo + shi) / (2.0 * r);
+    let margin = (r - rr) * 0.02;
+    for (tri, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        if *face as usize == wall {
+            continue;
+        }
+        let Some(corners) = mesh.tri(tri) else { continue };
+        for p in corners {
+            let h = (p - o).dot(axis);
+            let v = p - o - axis * h;
+            let rho = v.len();
+            if rho <= rr + margin || rho >= r - margin || h <= zlo || h >= zhi {
+                continue;
+            }
+            let theta = unwrap(angle(p, o, axis, radial, tangent), centre);
+            if theta * r > slo && theta * r < shi {
+                return Err(fail("the cut would break into other parts of the body; use a smaller depth"));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Region2], depth: f64, qualify: bool) -> Result<EmbossOutcome> {
     body.require_brep("cylinder emboss")?;
@@ -250,20 +383,29 @@ fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Regi
         return Err(fail("invalid sketch frame"));
     }
     guard("cylinder emboss", || {
-        if body.solid.boundaries().len() != 1 || body.solid.face_iter().take(17).count() > 16 || body.solid.edge_iter().take(257).count() > 256 {
-            return Err(fail("requires a complete cylinder or coaxial sleeve"));
+        if body.solid.boundaries().len() != 1 || body.solid.face_iter().take(4097).count() > 4096 || body.solid.edge_iter().take(65537).count() > 65536 {
+            return Err(fail("the body has too many faces, or a void inside"));
         }
-        // The wall's seams out of the profile's way (the body as given is still the operand).
+        // A body that is round all the way (a cylinder, a tube): its wall's seams are turned
+        // out of the profile's way (the body as given is still the operand). Any other body
+        // keeps its faces as they are, and the profile has to fit one face of the round wall.
         let given = body;
-        let turned = seams_clear_of_profile(body, plane, regions)?;
+        let round = round_all_the_way(body);
+        let seams = seam_turn(body, plane, regions)?;
+        let turned = match &seams {
+            Some(turn) if round => Some(crate::ops::transform(body, Vec3::ZERO, turn.o, turn.axis, turn.turn)?),
+            _ => None,
+        };
         let body = turned.as_ref().unwrap_or(given);
-        let faces: Vec<_> = body.solid.face_iter().cloned().collect();
+        let mut faces: Vec<_> = body.solid.face_iter().cloned().collect();
+        if !round && let Some(turn) = &seams {
+            reseam(&mut faces, turn)?;
+        }
         let tol = (body.size() * 1e-8).max(1e-8);
-        let surfaces: Vec<_> =
-            faces.iter().map(|f| surf_of(f, tol).ok_or_else(|| fail("requires only cylindrical walls and planar endcaps"))).collect::<Result<_>>()?;
+        let surfaces: Vec<Option<Surf>> = faces.iter().map(|f| surf_of(f, tol)).collect();
         let mut chosen = None;
         for (fi, s) in surfaces.iter().enumerate() {
-            let Surf::Cylinder { o, a, r, convex: true } = *s else { continue };
+            let Some(Surf::Cylinder { o, a, r, convex: true }) = *s else { continue };
             let w = plane.origin - o;
             let radial = plane.normal();
             if radial.dot(a).abs() > 1e-8 || (w.dot(radial) - r).abs() > tol * 10.0 {
@@ -296,29 +438,35 @@ fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Regi
         if qualify && !profile_interval_overlaps(plane, regions, o, tangent, alo * r, ahi * r)? {
             return Ok(EmbossOutcome::NoMatch);
         }
-        let mut caps = Vec::new();
         let mut inner: f64 = 0.0;
-        for s in &surfaces {
-            match *s {
-                Surf::Plane { n, d } if n.dot(axis).abs() > 1.0 - 1e-8 => caps.push((d - n.dot(o)) / n.dot(axis)),
-                Surf::Cylinder { o: co, a: ca, r: cr, convex }
-                    if ca.dot(axis).abs() > 1.0 - 1e-8 && (co - o - axis * (co - o).dot(axis)).len() < tol * 10.0 =>
-                {
-                    if convex && (cr - r).abs() > tol * 10.0 {
-                        return Err(fail("interrupted or stepped cylinder"));
+        let (lo, hi) = if round {
+            let mut caps = Vec::new();
+            for s in &surfaces {
+                match *s {
+                    Some(Surf::Plane { n, d }) if n.dot(axis).abs() > 1.0 - 1e-8 => caps.push((d - n.dot(o)) / n.dot(axis)),
+                    Some(Surf::Cylinder { o: co, a: ca, r: cr, convex })
+                        if ca.dot(axis).abs() > 1.0 - 1e-8 && (co - o - axis * (co - o).dot(axis)).len() < tol * 10.0 =>
+                    {
+                        if convex && (cr - r).abs() > tol * 10.0 {
+                            return Err(fail("interrupted or stepped cylinder"));
+                        }
+                        if !convex {
+                            inner = inner.max(cr);
+                        }
                     }
-                    if !convex {
-                        inner = inner.max(cr);
-                    }
+                    _ => return Err(fail("requires a complete cylinder or coaxial sleeve")),
                 }
-                _ => return Err(fail("requires a complete cylinder or coaxial sleeve")),
             }
-        }
-        if caps.len() != 2 {
-            return Err(fail("requires two planar endcaps"));
-        }
-        let lo = caps.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = caps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if caps.len() != 2 {
+                return Err(fail("requires two planar endcaps"));
+            }
+            (caps.iter().copied().fold(f64::INFINITY, f64::min), caps.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+        } else {
+            // A round wall on a larger body (a boss on a plate): the wall's face itself says
+            // how far it runs along the axis.
+            let face = faces.get(fi).ok_or_else(|| fail("face"))?;
+            face_axial_bounds(face, o, axis)?.ok_or_else(|| fail("the round wall's ends are not plain circles"))?
+        };
         // An infinite cylinder can be tangent while its finite wall is far from
         // the selected footprint. Conservative analytic/control-polygon bounds
         // exclude that body before unsupported-profile or depth diagnostics.
@@ -328,6 +476,9 @@ fn emboss_impl(body: &Body, anchor: Option<Vec3>, plane: &Plane, regions: &[Regi
         let rr = r + depth;
         if rr <= inner + tol * 10.0 {
             return Err(fail("depth reaches the axis or inner wall"));
+        }
+        if !round && depth < 0.0 && !qualify {
+            sunk_band_is_clear(body, plane, regions, fi, o, axis, r, rr, tangent)?;
         }
         if let Some(at) = anchor {
             let h = (at - o).dot(axis);
@@ -971,6 +1122,43 @@ mod tests {
         }
         let over = Region2 { outer: Loop2::polygon(&[Vec2::new(-17., 5.), Vec2::new(17., 5.), Vec2::new(17., 10.), Vec2::new(-17., 10.)]), holes: vec![] };
         assert!(emboss_cylinder(&body, &plane(), &[over], 1.).is_err());
+    }
+
+    /// A round boss on a plate, one body: profiles wrap round the boss wherever they are drawn,
+    /// over the seams of its wall too, raised or sunk; the plate stays as it is.
+    #[test]
+    fn a_boss_on_a_plate_takes_wrapped_profiles_all_round() {
+        let plate = crate::box_solid(Vec3::new(-30., -30., -5.), Vec3::new(30., 30., 0.)).unwrap();
+        let boss = crate::cylinder(-Vec3::Z * 2., Vec3::Z, 10., 22.).unwrap();
+        let body = crate::boolean(&plate, &boss, crate::BoolOp::Union).unwrap().unwrap();
+        assert_eq!(body.shell_count(), 1);
+        assert!(!round_all_the_way(&body));
+        let before = body.tessellate_with(1e-4, true).unwrap().measure().volume;
+        let point = |s: f64, z: f64, rad: f64| (-Vec3::X * (s / 10.0_f64).sin() + Vec3::Y * (s / 10.0_f64).cos()) * rad + Vec3::Z * z;
+        for step in 0..16 {
+            let s = -31.0 + 4.0 * step as f64;
+            let circle = Region2 { outer: Loop2::circle(Vec2::new(s, 10.), 3.), holes: vec![] };
+            for depth in [1., -1.] {
+                let result = emboss_cylinder(&body, &plane(), std::slice::from_ref(&circle), depth).unwrap_or_else(|e| panic!("at {s}, {depth}: {e}"));
+                assert_eq!(result.shell_count(), 1);
+                assert!(result.validity().is_empty(), "at {s}: {:?}", result.validity());
+                let after = result.tessellate_with(1e-4, true).unwrap().measure().volume;
+                let want = circle.area().abs() * (depth + depth * depth / 20.0);
+                assert!((after - before - want).abs() < 0.05, "at {s}, {depth}: {} vs {want}", after - before);
+                assert_eq!(result.tessellate_with(0.001, true).unwrap().contains(point(s, 10., 10.0 + depth / 2.)), depth > 0., "at {s}");
+            }
+        }
+        // Past the boss's top, or down onto the plate: refused.
+        for z in [19., 1.] {
+            let off = Region2 { outer: Loop2::circle(Vec2::new(0., z), 3.), holes: vec![] };
+            assert!(emboss_cylinder(&body, &plane(), &[off], 1.).is_err());
+        }
+        // A bore down the boss: a cut that would reach it is refused, a shallow one is made.
+        let bore = crate::cylinder(Vec3::Z * 5., Vec3::Z, 8., 20.).unwrap();
+        let bored = crate::boolean(&body, &bore, crate::BoolOp::Cut).unwrap().unwrap();
+        let circle = Region2 { outer: Loop2::circle(Vec2::new(0., 12.), 3.), holes: vec![] };
+        assert!(emboss_cylinder(&bored, &plane(), std::slice::from_ref(&circle), -3.).is_err());
+        assert!(emboss_cylinder(&bored, &plane(), &[circle], -1.).unwrap().validity().is_empty());
     }
 
     #[test]

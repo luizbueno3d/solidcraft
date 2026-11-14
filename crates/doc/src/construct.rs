@@ -767,6 +767,14 @@ impl GeoRef {
         matches!(self.face_surface(st), Some(FaceSurface::Cylinder { .. }))
     }
 
+    /// The cylinder a picked face is the side of now: a point on its axis, the axis and the radius.
+    pub fn cylinder_face(&self, st: &ModelState) -> Option<(Vec3, Vec3, f64)> {
+        match self.face_surface(st)? {
+            FaceSurface::Cylinder { origin, axis, radius } => Some((origin, *axis, radius)),
+            _ => None,
+        }
+    }
+
     /// A picked face that is round now (a cylinder, cone, sphere or torus), not flat.
     pub fn is_round_face(&self, st: &ModelState) -> bool {
         matches!(

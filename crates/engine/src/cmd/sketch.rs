@@ -3666,6 +3666,7 @@ fn options_json(v: &solidcraft_sketch::SketchView) -> Value {
         "snap": !v.no_snap,
         "slice": v.slice,
         "sketch_3d": v.three_d,
+        "wrap_round": !v.flat_on_round,
     })
 }
 
@@ -3682,6 +3683,7 @@ fn sketch_options(s: &mut Session, p: &Value) -> Result<Value> {
         "snap",
         "slice",
         "sketch_3d",
+        "wrap_round",
     ];
     if let Some(o) = p.as_object()
         && let Some(k) = o.keys().find(|k| *k != "sketch" && !keys.contains(&k.as_str()))
@@ -3710,6 +3712,7 @@ fn sketch_options(s: &mut Session, p: &Value) -> Result<Value> {
         put("snap", &mut v.no_snap, true);
         put("slice", &mut v.slice, false);
         put("sketch_3d", &mut v.three_d, false);
+        put("wrap_round", &mut v.flat_on_round, true);
         Ok(options_json(v))
     })?;
     Ok(json!({"options": v, "sketch": info}))

@@ -346,6 +346,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if !vp.is_finite() || !vp.is_positive() {
         return;
     }
+    let on_round = app.session.active_sketch.and_then(|id| app.session.doc.feature(id)).is_some_and(|f| {
+        matches!(&f.kind, solidcraft_engine::doc::FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { .. }, .. })
+    });
     let gap = crate::ui_kit::Container::new(ctx, crate::ui_kit::Surface::Palette).gap();
     let bottom = vp.bottom().min(ctx.content_rect().bottom()) - gap;
     let top = crate::shell::panel_top(app, vp, bottom, crate::frame::Side::Right);
@@ -468,6 +471,10 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     {
                         set = Some((key.to_string(), !shown(key)));
                     }
+                }
+                // A sketch on a round face: wrapped round it (the default), or flat as drawn.
+                if on_round && crate::ui_kit::checkbox_row(ui, "wrap_round", "ui.palette_wrap_round", !opts.flat_on_round) {
+                    set = Some(("wrap_round".to_string(), opts.flat_on_round));
                 }
                 construction = crate::ui_kit::checkbox_row(
                     ui,

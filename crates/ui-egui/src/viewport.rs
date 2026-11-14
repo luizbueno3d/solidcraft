@@ -1776,11 +1776,23 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
         let lift = ss.plane.normal() * 0.01;
         let profiles = if app.session.visibility.hidden_profiles.contains(&sid) || ss.sketch.view.hide_profile { &[][..] } else { &ss.profiles[..] };
         let profile_fill = sc.color(c4(tk.profile_fill));
+        // A sketch on a cylinder's side shows wrapped round it, as Emboss will lay it: alone
+        // once it is finished, and beside the flat sketch (where the pointer draws) while open.
+        let wrap = if ss.sketch.view.flat_on_round { None } else { SketchWrap::of(app, &st, sid, &ss.plane) };
         for (index, _) in profiles.iter().enumerate() {
             let display = crate::sketch_display::profile_region(app, sid, index, &ss.plane, proj);
             for tri in display.as_ref().as_ref().map_or_else(Vec::new, |region| crate::sketch_display::fill_triangles(region, &mut fill_budget)) {
-                for q in tri {
-                    sc.trans_tri((ss.plane.to_world(q) + lift).to_f32(), [0.0; 3], profile_fill);
+                if let Some(wrap) = &wrap {
+                    for piece in wrap.triangle(tri.map(|q| ss.plane.to_world(q))) {
+                        for q in piece {
+                            sc.trans_tri(q.to_f32(), [0.0; 3], profile_fill);
+                        }
+                    }
+                }
+                if wrap.is_none() || active {
+                    for q in tri {
+                        sc.trans_tri((ss.plane.to_world(q) + lift).to_f32(), [0.0; 3], profile_fill);
+                    }
                 }
             }
         }
@@ -1811,6 +1823,21 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
         // can opt into the same behaviour in Preferences.
         let through = active || app.preferences.reference_geometry_through_bodies;
         let halo = sc.color(c4(tk.sketch_halo));
+        if let Some(wrap) = &wrap {
+            for (segs, color, width, _) in &strokes {
+                for (a, b) in segs {
+                    let run = wrap.line(*a, *b);
+                    for pair in run.windows(2) {
+                        if let [p, q] = pair {
+                            sc.line(p.to_f32(), q.to_f32(), *color, *width, through);
+                        }
+                    }
+                }
+            }
+            if !active {
+                continue;
+            }
+        }
         for (segs, _, width, _) in strokes.iter().filter(|stroke| stroke.3) {
             for (a, b) in segs {
                 sc.line(a.to_f32(), b.to_f32(), halo, width + SKETCH_HALO_WIDTH, through);
@@ -3753,6 +3780,97 @@ fn light_whole_body(
     instances.add(app, b, colour)
 }
 
+/// How a sketch on the plane touching a cylinder's side lies wrapped round that side: lengths
+/// across the axis become arc lengths round the wall, lengths along it stay.
+pub(crate) struct SketchWrap {
+    /// The point of the axis level with where the sketch touches the wall.
+    centre: Vec3,
+    axis: Vec3,
+    radial: Vec3,
+    tangent: Vec3,
+    radius: f64,
+}
+
+thread_local! {
+    /// The cylinders of the sketches asked about, by (revision, sketch): the face is looked up
+    /// once per change of the model, not once a frame.
+    static SKETCH_WRAPS: std::cell::RefCell<(u64, std::collections::HashMap<u64, Option<(Vec3, Vec3, f64)>>)> = Default::default();
+}
+
+impl SketchWrap {
+    /// The wrap of sketch `sid`, lying on `plane`; `None` for a sketch that is not on a
+    /// cylinder's side (or whose cylinder is not where its plane says, in a moved part).
+    pub(crate) fn of(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, sid: u64, plane: &Plane) -> Option<SketchWrap> {
+        let s = &app.session;
+        let solidcraft_engine::doc::FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. } = &s.doc.feature(sid)?.kind else {
+            return None;
+        };
+        let cylinder = SKETCH_WRAPS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.0 != s.revision {
+                *cache = (s.revision, Default::default());
+            }
+            *cache.1.entry(sid).or_insert_with(|| face.cylinder_face(st))
+        });
+        let (_, axis, radius) = cylinder?;
+        let radial = plane.normal().normalized()?;
+        if axis.dot(radial).abs() > 1e-6 || !(radius > 1e-9) {
+            return None;
+        }
+        Some(SketchWrap { centre: plane.origin - radial * radius, axis, radial, tangent: axis.cross(radial), radius })
+    }
+
+    /// A point of the sketch's plane, laid on the wall (a hair off it, to show over the face).
+    pub(crate) fn point(&self, on_plane: Vec3) -> Vec3 {
+        let w = on_plane - self.centre;
+        let angle = w.dot(self.tangent) / self.radius;
+        let out = self.radius * 1.002 + 0.01;
+        self.centre + self.axis * w.dot(self.axis) + (self.radial * angle.cos() + self.tangent * angle.sin()) * out
+    }
+
+    /// How many pieces a run round the wall is cut into: one for each 4° it turns.
+    fn pieces(&self, a: Vec3, b: Vec3) -> usize {
+        let turn = ((b - a).dot(self.tangent) / self.radius).abs();
+        ((turn / 4f64.to_radians()).ceil() as usize).clamp(1, 180)
+    }
+
+    /// A straight line of the sketch's plane as the points of its run round the wall.
+    pub(crate) fn line(&self, a: Vec3, b: Vec3) -> Vec<Vec3> {
+        let n = self.pieces(a, b);
+        (0..=n).map(|i| self.point(a + (b - a) * (i as f64 / n as f64))).collect()
+    }
+
+    /// A triangle of the sketch's plane as the triangles that follow the wall.
+    pub(crate) fn triangle(&self, tri: [Vec3; 3]) -> Vec<[Vec3; 3]> {
+        let mut flat = vec![tri];
+        let mut done = Vec::new();
+        while let Some([a, b, c]) = flat.pop() {
+            let sides = [(a, b, c), (b, c, a), (c, a, b)];
+            let Some(&(p, q, r)) = sides.iter().max_by(|x, y| self.pieces(x.0, x.1).cmp(&self.pieces(y.0, y.1))) else { continue };
+            if self.pieces(p, q) <= 1 || done.len() + flat.len() > 20_000 {
+                done.push([self.point(a), self.point(b), self.point(c)]);
+            } else {
+                let m = (p + q) * 0.5;
+                flat.push([p, m, r]);
+                flat.push([m, q, r]);
+            }
+        }
+        done
+    }
+}
+
+/// The colour of the one face under the pointer: the body's own colour washed half way to the
+/// selection colour and lifted a little, so it reads at once as "this face is next" on a grey
+/// part, and still as lighter than a face that is selected.
+pub(crate) fn hovered_face_colour(body: (u8, u8, u8), t: &Tokens) -> [u8; 4] {
+    let to = t.sel_face;
+    let mix = |a: u8, b: u8| -> u8 {
+        let v = f32::from(a) * 0.45 + f32::from(b) * 0.55 + f32::from(t.hover_face_lift) * 0.9;
+        v.round().clamp(0.0, 255.0) as u8
+    };
+    [mix(body.0, to.r()), mix(body.1, to.g()), mix(body.2, to.b()), 255]
+}
+
 /// The highlight scene: origin widget, construction planes, selection and hover.
 pub(crate) fn build_highlight(app: &SolveApp) -> GpuScene {
     let began = crate::now_ms();
@@ -4102,13 +4220,13 @@ pub(crate) fn build_highlight(app: &SolveApp) -> GpuScene {
                 && !sel.iter().any(|x| matches!(x, Sel::Face { body: b, index: i, .. } if b == body && i == index)) =>
         {
             if let Some(b) = st.body(body) {
-                let k = t.hover_face_lift;
                 let c = body_rgb(app, body);
                 let m = drawn(b);
                 let patch = m.surface_patch(*index);
                 let lit = shown(b);
+                let colour = hovered_face_colour(c, &t);
                 for &f in &patch {
-                    face_tris(&mut feedback, &lit, f, [c.0.saturating_add(k), c.1.saturating_add(k), c.2.saturating_add(k), 255], true);
+                    face_tris(&mut feedback, &lit, f, colour, true);
                 }
                 for (e, _) in m.edge_faces.iter().enumerate().filter(|(_, fs)| fs.iter().any(|f| patch.contains(&(*f as usize)))) {
                     if let Some(p) = m.edges.get(e)

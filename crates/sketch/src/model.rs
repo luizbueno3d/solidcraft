@@ -689,6 +689,10 @@ pub struct Constraint {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SketchView {
+    /// A sketch on the plane touching a cylinder's side stays flat on that plane: it is not
+    /// shown wrapped round the side, and Extrude takes its profiles straight, as any sketch's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flat_on_round: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_profile: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

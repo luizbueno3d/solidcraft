@@ -828,7 +828,7 @@ impl Dialog {
 
     pub fn for_command(app: &SolveApp, id: &str) -> Option<Dialog> {
         // Profiles sketched on a cylinder's side extrude by wrapping round it, as Emboss does.
-        if id == "solid.extrude" && wraps_round_a_cylinder(&app.session) {
+        if id == "solid.extrude" && cylinder_side_sketch(&app.session).is_some() {
             return Self::for_command(app, "solid.emboss");
         }
         let s = &app.session;
@@ -1225,6 +1225,16 @@ impl Dialog {
             && inp.items.is_empty()
         {
             inp.items = default_profiles(s);
+        }
+        // Emboss on a sketch started on a cylinder's side takes everything drawn there (a line
+        // of text is many profiles): each letter with its holes, not the islands inside them.
+        if matches!(d.kind, Kind::Emboss { .. })
+            && let Some(inp) = d.inputs.first_mut()
+            && inp.items.is_empty()
+            && let Some(sketch) = cylinder_side_sketch(s)
+            && let Some(ss) = s.world_state().sketch(sketch)
+        {
+            inp.items = outermost_profiles(&ss.profiles).map(|index| Sel::Profile { sketch, index }).collect();
         }
         d.sync_thread(s);
         d.sync_material(s);
@@ -1885,23 +1895,25 @@ fn outermost_profiles(profiles: &[solidcraft_engine::sketch::Profile]) -> impl I
     (0..profiles.len()).filter(move |&i| profiles.get(i).is_some_and(|p| !holes.contains(&key(&p.outer_curves))))
 }
 
-/// Whether the sketch Extrude would take its profiles from (the picked profiles', the active
-/// sketch, else the last one no feature uses yet) was started on a cylinder's side: on the plane
+/// The sketch Extrude would take its profiles from (the picked profiles', the active sketch,
+/// else the last one no feature uses yet) when it was started on a cylinder's side: on the plane
 /// touching it, so its profiles wrap round the wall instead of standing off it flat.
-fn wraps_round_a_cylinder(s: &Session) -> bool {
+fn cylinder_side_sketch(s: &Session) -> Option<u64> {
     let picked = s.selection.iter().find_map(|sel| match sel {
         Sel::Profile { sketch, .. } => Some(*sketch),
         _ => None,
     });
     let sketch = picked.or(s.active_sketch).or_else(|| {
         s.doc.features.iter().rev().find(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).filter(|&id| !profiles_used(s, id))
-    });
-    let Some(FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. }) =
-        sketch.and_then(|id| s.doc.feature(id)).map(|f| &f.kind)
-    else {
-        return false;
+    })?;
+    let FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. } = &s.doc.feature(sketch)?.kind else {
+        return None;
     };
-    face.is_cylinder_face(&s.model.state())
+    // Kept flat by its own option: an ordinary sketch to Extrude.
+    if s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round) {
+        return None;
+    }
+    face.is_cylinder_face(&s.model.state()).then_some(sketch)
 }
 
 /// Profiles of the sketch a feature would use, when there is just one: the active sketch's, else
@@ -4035,6 +4047,11 @@ fn hole_defaults(s: &Session) -> Kind {
 
 /// Start a sketch on a picked plane or planar face and turn the view to face it.
 pub fn start_sketch(app: &mut SolveApp, sel: &Sel) -> Result<(), String> {
+    // A cylinder's side is sketched on where it faces the viewer, at the height clicked: the
+    // view then has no reason to turn, and what is drawn lands where it is seen.
+    let facing = cylinder_side_facing_viewer(app, sel);
+    let round = facing.is_some();
+    let sel = facing.as_ref().unwrap_or(sel);
     let mut params = match sel {
         Sel::Plane { name } => json!({ "plane": shown_origin_plane(app, name).unwrap_or_else(|| json!(name)) }),
         Sel::Face { .. } => json!({
@@ -4057,10 +4074,39 @@ pub fn start_sketch(app: &mut SolveApp, sel: &Sel) -> Result<(), String> {
         && let Sel::Face { point, .. } = sel
         && let Some(mut to) = app.cam_anim.as_ref().map(|a| a.to)
     {
-        to.target = *point;
+        // A round face already faces the viewer: the view stays where it was looking and as
+        // close as it was, and only levels itself to the sketch.
+        if round {
+            to.target = before.target;
+            to.distance = before.distance;
+        } else {
+            to.target = *point;
+        }
         app.animate_to(to);
     }
     Ok(())
+}
+
+/// The pick `sel` moved round a cylinder's side to where the side faces the viewer (same
+/// height along the axis), when it was clicked on the half that does. `None` for any other pick.
+fn cylinder_side_facing_viewer(app: &SolveApp, sel: &Sel) -> Option<Sel> {
+    use solidcraft_engine::kernel::{self, FaceSurface};
+    let Sel::Face { body, index, point } = sel else { return None };
+    let st = app.session.world_state();
+    let b = st.body(body)?;
+    let FaceSurface::Cylinder { origin, axis, radius } = kernel::guard("side of a cylinder", || Ok(kernel::face_surface(&b.body, *index))).ok().flatten()? else {
+        return None;
+    };
+    let axis = *axis;
+    let along = (*point - origin).dot(axis);
+    let clicked = (*point - origin - axis * along).normalized()?;
+    let back = app.cam.back();
+    let towards = (back - axis * back.dot(axis)).normalized()?;
+    // Clicked well round the back (through a see-through part, say): sketched where clicked.
+    if clicked.dot(towards) < 0.2 {
+        return None;
+    }
+    Some(Sel::Face { body: body.clone(), index: *index, point: origin + axis * along + towards * radius })
 }
 
 /// A new sketch on origin or construction plane `name` faces the viewer: when the camera is

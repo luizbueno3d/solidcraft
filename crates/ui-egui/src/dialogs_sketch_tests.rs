@@ -231,9 +231,36 @@ fn create_sketch_on_a_cylinder_s_side_and_extrude_wraps_it_round() {
     let feature = h.app.session.doc.feature(id).unwrap();
     assert!(matches!(&feature.kind, FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { .. }, .. }), "{:?}", feature.kind);
     h.app.run("sketch.circle.center", json!({"center":[0,0],"radius":2})).unwrap();
+    // It shows wrapped round the wall: points of its plane land on the cylinder (radius 10,
+    // about Z), a length across the axis becoming that length of arc.
+    {
+        let st = h.app.session.world_state();
+        let ss = st.sketch(id).unwrap();
+        let wrap = crate::viewport::SketchWrap::of(&h.app, &st, id, &ss.plane).expect("a sketch on a cylinder's side wraps");
+        let touch = wrap.point(ss.plane.origin);
+        let round = wrap.point(ss.plane.to_world(solidcraft_engine::geom::Vec2::new(5.0, 3.0)));
+        for p in [touch, round] {
+            assert!((p.x.hypot(p.y) - 10.03).abs() < 1e-6, "{p:?}");
+        }
+        assert!((round.z - touch.z - 3.0).abs() < 1e-9);
+        let turned = (touch.x * round.x + touch.y * round.y) / (10.03 * 10.03);
+        assert!((turned.acos() - 0.5).abs() < 1e-6, "5 mm round a 10 mm wall is half a radian: {}", turned.acos());
+        assert!(wrap.line(ss.plane.origin, ss.plane.to_world(solidcraft_engine::geom::Vec2::new(10.0, 0.0))).len() > 10);
+        assert!(wrap.triangle([ss.plane.origin, ss.plane.to_world(solidcraft_engine::geom::Vec2::new(10.0, 0.0)), ss.plane.to_world(solidcraft_engine::geom::Vec2::new(0.0, 4.0))]).len() > 8);
+    }
+    // Kept flat by its own switch: not wrapped, and Extrude stays Extrude.
+    h.app.run("sketch.options", json!({"wrap_round": false})).unwrap();
+    assert!(h.app.session.doc.sketch(id).unwrap().view.flat_on_round);
+    h.app.start("solid.extrude");
+    h.frames(3);
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Extrude { .. })), "a flat sketch extrudes");
+    h.app.dialog = None;
+    h.app.run("sketch.edit", json!({"sketch": id})).ok();
+    h.app.run("sketch.options", json!({"sketch": id, "wrap_round": true})).unwrap();
     h.app.start("solid.extrude");
     h.frames(3);
     assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { .. })), "Extrude opens Emboss");
+    assert_eq!(h.app.dialog.as_ref().unwrap().inputs[0].items, vec![Sel::Profile { sketch: id, index: 0 }], "with what was drawn there picked");
     // A sketch on a flat face still extrudes.
     h.app.dialog = None;
     h.app.run("sketch.finish", json!({})).ok();

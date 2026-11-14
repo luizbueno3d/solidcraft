@@ -632,6 +632,41 @@ fn a_sketch_on_a_cylinder_s_side_wraps_text_and_curves_round_it() {
     }
 }
 
+/// A round boss extruded on a block, one body: a sketch started on the boss's side from any
+/// direction wraps its text round the boss with Emboss, raised or sunk, and saves and reopens.
+#[test]
+fn a_sketch_on_a_boss_s_side_wraps_text_round_the_boss() {
+    for (side, mode) in [([38, 20, 18], "emboss"), ([30, 12, 18], "deboss"), ([22, 20, 18], "emboss"), ([30, 28, 18], "deboss")] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "body_name": "Block"}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "offset": 10}));
+        run(&mut s, "sketch.circle.center", json!({"center": [30, 20], "radius": 8}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.extrude", json!({"distance": 15, "operation": "join"}));
+        assert_eq!(s.model.state().bodies.len(), 1);
+        let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-4, true).unwrap().measure().volume;
+        let before = volume(&s);
+        run(&mut s, "sketch.create", json!({"plane": {"face": side}, "name": "Label"}));
+        run(&mut s, "sketch.text", json!({"text": "Boss", "at": [-6, -2], "height": 4}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch": "Label", "profiles": "all", "depth": 0.5, "mode": mode}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{side:?}: {:?}", s.model.results);
+        assert_eq!(s.model.state().bodies.len(), 1);
+        // Wrapped round the boss (its wall is named), not stood off the sketch's plane flat:
+        // nothing of the body lies further from the boss's axis than the wall plus the depth.
+        assert!(matches!(&s.doc.features.last().unwrap().kind, solidcraft_doc::FeatureKind::Emboss { face: Some(_), .. }), "{side:?}");
+        let mesh = s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap();
+        let reach = mesh.positions.iter().filter(|v| v.z > 10.5).map(|v| (v.x - 30.0).hypot(v.y - 20.0)).fold(0.0, f64::max);
+        assert!(reach < 8.0 + 0.5 + 0.01, "{side:?} {mode}: {reach}");
+        let changed = volume(&s) - before;
+        assert!(if mode == "emboss" { changed > 1.5 } else { changed < -1.5 }, "{side:?} {mode}: {changed}");
+        let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+        loaded.refresh();
+        assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{side:?}: {:?}", loaded.model.results);
+        assert!((volume(&loaded) - before - changed).abs() < 1e-3);
+    }
+}
+
 #[test]
 fn cylinder_small_chord_pick_is_saved_on_the_exact_surface() {
     let mut s = Session::default();
