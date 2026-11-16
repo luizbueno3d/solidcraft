@@ -667,6 +667,63 @@ fn a_sketch_on_a_boss_s_side_wraps_text_round_the_boss() {
     }
 }
 
+/// A sketch started on a ball lies on the plane touching it. Emboss projects its profiles onto
+/// the ball and raises or sinks them following it; with the sketch kept flat, the raised part
+/// ends flat and still starts inside the ball, and the sunk part has a flat floor.
+#[test]
+fn a_sketch_on_a_ball_embosses_following_the_ball_or_flat() {
+    use solidcraft_geom::Vec3;
+    for (mode, wrap) in [("emboss", true), ("deboss", true), ("emboss", false), ("deboss", false)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.sphere", json!({"radius": 20}));
+        let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let before = volume(&s);
+        run(&mut s, "sketch.create", json!({"plane": {"face": [0, 0, 20]}, "name": "Top"}));
+        let plane = s.model.state().sketch(s.active_sketch.unwrap()).unwrap().plane;
+        assert!((plane.normal() - Vec3::Z).len() < 1e-9 && (plane.origin - Vec3::Z * 20.).len() < 1e-9, "{plane:?}");
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-4, -4], "p1": [4, 4]}));
+        if !wrap {
+            run(&mut s, "sketch.options", json!({"wrap_round": false}));
+        }
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch": "Top", "profiles": "all", "depth": 1.5, "mode": mode}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{mode} {wrap}: {:?}", s.model.results);
+        assert_eq!(s.model.state().bodies.len(), 1);
+        assert!(matches!(&s.doc.features.last().unwrap().kind, solidcraft_doc::FeatureKind::Emboss { face: None, follow, .. } if *follow == wrap), "{mode} {wrap}");
+        let body = &s.model.state().bodies[0].body;
+        assert_eq!(body.shell_count(), 1, "{mode} {wrap}");
+        let mesh = body.tessellate_with(1e-3, true).unwrap();
+        // Over a point near the profile's corner the ball's surface is at this height.
+        let on = Vec3::new(3., 3., (400.0_f64 - 18.).sqrt());
+        let out = on * (1. / 20.);
+        match (mode, wrap) {
+            ("emboss", true) => {
+                assert!(mesh.contains(on + out * 1.3) && !mesh.contains(on + out * 1.7));
+                assert!(mesh.contains(Vec3::Z * 21.3) && !mesh.contains(Vec3::Z * 21.7));
+            }
+            ("deboss", true) => {
+                assert!(!mesh.contains(on - out * 1.3) && mesh.contains(on - out * 1.7));
+                assert!(!mesh.contains(Vec3::Z * 18.7) && mesh.contains(Vec3::Z * 18.3));
+            }
+            ("emboss", false) => {
+                // Flat on top at the depth over the plane, and joined to the ball under it.
+                assert!(mesh.contains(Vec3::new(3., 3., 21.3)) && !mesh.contains(Vec3::new(3., 3., 21.7)));
+                assert!(mesh.contains(Vec3::new(3., 3., on.z + 0.1)) && mesh.contains(Vec3::new(3.9, 3.9, 19.5)));
+            }
+            _ => {
+                assert!(!mesh.contains(Vec3::new(3., 3., 18.7)) && mesh.contains(Vec3::new(3., 3., 18.3)));
+                assert!(!mesh.contains(Vec3::Z * 18.7) && mesh.contains(Vec3::Z * 18.3));
+            }
+        }
+        let changed = volume(&s) - before;
+        assert!(if mode == "emboss" { changed > 50. } else { changed < -50. }, "{mode} {wrap}: {changed}");
+        let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+        loaded.refresh();
+        assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{mode} {wrap}: {:?}", loaded.model.results);
+        assert!((volume(&loaded) - before - changed).abs() < 1e-3);
+    }
+}
+
 #[test]
 fn cylinder_small_chord_pick_is_saved_on_the_exact_surface() {
     let mut s = Session::default();

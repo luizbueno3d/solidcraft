@@ -9,7 +9,7 @@ use solidcraft_geom::{Aabb3, Loop2, Ring, Seg2};
 
 pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, st: &mut ModelState) -> Result<()> {
     match &f.kind {
-        FeatureKind::Emboss { sketch, profiles, depth, deboss, targets, face } => {
+        FeatureKind::Emboss { sketch, profiles, depth, deboss, targets, face, follow } => {
             let ss = st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch}")))?;
             let regions = select_profiles(ss, profiles)?;
             let d = val(vals, depth, Kind::Length)?;
@@ -62,11 +62,50 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
                 }
                 return Ok(());
             }
-            let (a, b) = if *deboss { (-d, 0.0) } else { (0.0, d) };
-            let tools = kernel::extrude(&ss.plane, &regions, a, b)?;
+            let plane = ss.plane;
+            let on_round = matches!(doc.feature(ss.feature).map(|f| &f.kind), Some(FeatureKind::Sketch { plane: PlaneRef::Tangent { .. }, .. }));
             if st.bodies.is_empty() {
                 return Err(DocError::Invalid("there is no body to emboss".into()));
             }
+            let wanted: Vec<String> = crate::plain(targets);
+            let is_wanted = |b: &ModelBody| wanted.is_empty() || wanted.contains(&b.name);
+            if *follow {
+                // Projected onto the faces under the profiles and following them: on each body
+                // named, else on the first body the profiles land on.
+                let mut done = false;
+                let mut why = None;
+                for i in 0..st.bodies.len() {
+                    let Some(mb) = st.bodies.get(i).filter(|b| is_wanted(b)).cloned() else { continue };
+                    match kernel::emboss_projected(&mb.body, &plane, &regions, if *deboss { -d } else { d }) {
+                        Ok(result) => {
+                            if let Some(slot) = st.bodies.get_mut(i) {
+                                *slot = ModelBody::new(mb.name, result, mb.feature);
+                            }
+                            done = true;
+                            if wanted.is_empty() {
+                                break;
+                            }
+                        }
+                        Err(e) if wanted.is_empty() => why = Some(e),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                return match (done, why) {
+                    (true, _) => Ok(()),
+                    (false, Some(e)) => Err(e.into()),
+                    (false, None) => Err(DocError::Invalid("there is no body to emboss".into())),
+                };
+            }
+            let (mut a, b) = if *deboss { (-d, 0.0) } else { (0.0, d) };
+            // Raised from a plane that only touches a round face: the part starts under the face
+            // everywhere, so it joins the body instead of standing over it on one point.
+            if !*deboss && on_round {
+                let reach = st.bodies.iter().filter(|b| is_wanted(b)).filter_map(|b| kernel::depth_under(&b.body, &plane, &regions).ok().flatten()).fold(0.0_f64, f64::max);
+                if reach > 1e-6 {
+                    a = -(reach + (d * 0.1).clamp(0.02, 0.5));
+                }
+            }
+            let tools = kernel::extrude(&plane, &regions, a, b)?;
             apply_op(doc, st, f, tools, if *deboss { Operation::Cut } else { Operation::Join }, &crate::plain(targets))
         }
         FeatureKind::Rib { .. } => {

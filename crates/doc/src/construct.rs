@@ -775,6 +775,17 @@ impl GeoRef {
         }
     }
 
+    /// The mesh of the body a picked face is on, when the face is round but not a cylinder's
+    /// side (a cone, sphere or torus): what a sketch on the plane touching it is projected onto.
+    pub fn curved_face_mesh(&self, st: &ModelState) -> Option<std::sync::Arc<solidcraft_geom::Mesh>> {
+        let GeoRef::Face { at, name } = self else { return None };
+        let (b, index, _) = face_of(st, *at, name).ok()?;
+        match kernel::face_surface(&b.body, index)? {
+            FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. } => None,
+            _ => Some(b.mesh()),
+        }
+    }
+
     /// A picked face that is round now (a cylinder, cone, sphere or torus), not flat.
     pub fn is_round_face(&self, st: &ModelState) -> bool {
         matches!(

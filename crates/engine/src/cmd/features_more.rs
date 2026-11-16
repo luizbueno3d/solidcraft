@@ -35,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("solid.emboss", "Emboss", emboss)
         .at("SOLID", "CREATE")
         .icon("emboss")
-        .params("sketch, profiles?; depth; mode?: emboss|deboss; targets?; face?: world point [x,y,z] selecting a planar or complete exterior cylindrical wall (inferred when exactly one supported tangent cylinder matches the selected profiles)"),
+        .params("sketch, profiles?; depth; mode?: emboss|deboss; targets?; face?: world point [x,y,z] selecting a planar face, a cylindrical wall (inferred when exactly one supported tangent cylinder matches the selected profiles) or any other face; follow?: bool (project the profiles along the sketch normal onto the faces under them and raise or sink them along those faces; the default for a face that is neither flat nor a cylinder, and for a sketch on the plane touching one)"),
     CommandSpec::new("solid.replace_face", "Replace Face", replace_face)
         .at("SOLID", "MODIFY")
         .icon("replace_face")
@@ -186,6 +186,11 @@ fn emboss(s: &mut Session, p: &Value) -> Result<Value> {
         Some(m) => return Err(bad(cmd, format!("unknown mode `{m}` (emboss or deboss)"))),
     };
     let mut targets = string_list(cmd, p, "targets")?;
+    // A sketch on the plane touching a round face: its profiles go onto that face (wrapped
+    // round a cylinder's side, projected onto any other face) unless the sketch is kept flat.
+    let flat = s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round);
+    let on_round = matches!(s.doc.feature(sketch).map(|f| &f.kind), Some(FeatureKind::Sketch { plane: solidcraft_doc::PlaneRef::Tangent { .. }, .. }));
+    let mut round_pick = false;
     let face = if let Some(value) = p.get("face") {
         let local = vec3(value).ok_or_else(|| bad(cmd, "`face` must be a finite point [x,y,z]"))?;
         let at = solidcraft_doc::apply_point(&s.active_component_frame(), local);
@@ -257,19 +262,34 @@ fn emboss(s: &mut Session, p: &Value) -> Result<Value> {
                 targets = vec![name.to_owned()];
                 Some(face)
             }
-            _ => return Err(bad(cmd, "only planar faces and complete exterior cylindrical walls support emboss")),
+            // Any other face: the profiles are projected onto it and follow it.
+            _ => {
+                targets = vec![name.to_owned()];
+                round_pick = true;
+                None
+            }
         }
     } else {
-        let inferred = infer_emboss_selection(s, sketch, &profiles, &depth, deboss, &targets)?;
+        let inferred = if flat { None } else { infer_emboss_selection(s, sketch, &profiles, &depth, deboss, &targets)? };
         if let Some(face) = &inferred {
             targets = vec![face.body.0.clone()];
         }
         inferred
     };
+    let follow = match p.get("follow").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let on = v.as_bool().ok_or_else(|| bad(cmd, "`follow` must be true or false"))?;
+            if on && face.is_some() {
+                return Err(bad(cmd, "`follow` is for faces other than a cylinder's wall, which the profiles wrap round"));
+            }
+            on
+        }
+        None => face.is_none() && (round_pick || (on_round && !flat)),
+    };
     add_feature(
         s,
         p,
-        FeatureKind::Emboss { sketch: SketchId(sketch), profiles, depth, deboss, targets: targets.into_iter().map(BodyName).collect(), face },
+        FeatureKind::Emboss { sketch: SketchId(sketch), profiles, depth, deboss, targets: targets.into_iter().map(BodyName).collect(), face, follow },
     )
 }
 

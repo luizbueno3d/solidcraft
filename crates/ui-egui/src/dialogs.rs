@@ -1913,7 +1913,7 @@ fn cylinder_side_sketch(s: &Session) -> Option<u64> {
     if s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round) {
         return None;
     }
-    face.is_cylinder_face(&s.model.state()).then_some(sketch)
+    face.is_round_face(&s.model.state()).then_some(sketch)
 }
 
 /// Profiles of the sketch a feature would use, when there is just one: the active sketch's, else
@@ -4047,9 +4047,10 @@ fn hole_defaults(s: &Session) -> Kind {
 
 /// Start a sketch on a picked plane or planar face and turn the view to face it.
 pub fn start_sketch(app: &mut SolveApp, sel: &Sel) -> Result<(), String> {
-    // A cylinder's side is sketched on where it faces the viewer, at the height clicked: the
-    // view then has no reason to turn, and what is drawn lands where it is seen.
-    let facing = cylinder_side_facing_viewer(app, sel);
+    // A cylinder's side is sketched on where it faces the viewer, at the height clicked, and any
+    // other round face (a ball, a cone, a ring) at its point nearest the viewer: the view then
+    // has no reason to turn, and what is drawn lands where it is seen.
+    let facing = cylinder_side_facing_viewer(app, sel).or_else(|| round_face_facing_viewer(app, sel));
     let round = facing.is_some();
     let sel = facing.as_ref().unwrap_or(sel);
     let mut params = match sel {
@@ -4107,6 +4108,49 @@ fn cylinder_side_facing_viewer(app: &SolveApp, sel: &Sel) -> Option<Sel> {
         return None;
     }
     Some(Sel::Face { body: body.clone(), index: *index, point: origin + axis * along + towards * radius })
+}
+
+/// The pick `sel` moved over a round face that is not a cylinder's side (a ball, a cone, a ring)
+/// to where that face looks straight at the viewer: the plane touching it there is square to
+/// the view. `None` for any other pick, and for a face no part of which faces the viewer.
+fn round_face_facing_viewer(app: &SolveApp, sel: &Sel) -> Option<Sel> {
+    use solidcraft_engine::kernel::{self, FaceSurface};
+    let Sel::Face { body, index, .. } = sel else { return None };
+    let st = app.session.world_state();
+    let b = st.body(body)?;
+    let surface = kernel::guard("round face", || Ok(kernel::face_surface(&b.body, *index))).ok().flatten()?;
+    if matches!(surface, FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. }) {
+        return None;
+    }
+    let back = app.cam.back().normalized()?;
+    // The face's own point furthest towards the viewer, from its triangles.
+    let mesh = b.mesh();
+    let mut best: Option<(f64, Vec3, Vec3)> = None;
+    for (tri, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        if *face as usize != *index {
+            continue;
+        }
+        for i in tri {
+            let (Some(p), Some(n)) = (mesh.positions.get(*i as usize), mesh.normals.get(*i as usize)) else { continue };
+            let reach = p.dot(back);
+            if best.is_none_or(|(r, _, _)| reach > r) {
+                best = Some((reach, *p, *n));
+            }
+        }
+    }
+    let (_, mut point, normal) = best?;
+    // On the face's edge the face only leans towards the viewer: sketched where clicked.
+    if normal.normalized()?.dot(back) < 0.98 {
+        return None;
+    }
+    // A ball's is known exactly; the triangles only say that the face reaches it.
+    if let FaceSurface::Sphere { center, radius } = surface {
+        let exact = center + back * radius;
+        if exact.dist(point) < radius * 0.2 {
+            point = exact;
+        }
+    }
+    Some(Sel::Face { body: body.clone(), index: *index, point })
 }
 
 /// A new sketch on origin or construction plane `name` faces the viewer: when the camera is

@@ -1029,7 +1029,8 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         names: std::collections::BTreeMap<String, String>,
     },
-    /// Raise or sink profiles on a planar face, or wrap them on a selected cylindrical wall.
+    /// Raise or sink profiles on a planar face, wrap them on a selected cylindrical wall, or
+    /// (`follow`) project them onto any faces and follow those.
     Emboss {
         sketch: SketchId,
         #[walk(profiles_of = sketch)]
@@ -1042,6 +1043,10 @@ pub enum FeatureKind {
         face: Option<EmbossFace>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         targets: Vec<BodyName>,
+        /// The profiles are projected along the sketch's normal onto the faces under them and
+        /// raised or sunk by the depth along those faces, instead of ending flat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow: bool,
     },
     /// A thin wall from open sketch curves: `thickness` across the sketch plane, filling from
     /// the curves toward the body (to the next face, or `depth`), or with `normal` along the

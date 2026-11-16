@@ -3780,67 +3780,136 @@ fn light_whole_body(
     instances.add(app, b, colour)
 }
 
-/// How a sketch on the plane touching a cylinder's side lies wrapped round that side: lengths
-/// across the axis become arc lengths round the wall, lengths along it stay.
+/// How a sketch on the plane touching a round face lies on that face. Round a cylinder's side
+/// it is wrapped: lengths across the axis become arc lengths round the wall, lengths along it
+/// stay. On any other face (a ball, a cone, a ring) it is projected straight along the sketch's
+/// normal, as it is seen looking square at the sketch.
 pub(crate) struct SketchWrap {
-    /// The point of the axis level with where the sketch touches the wall.
-    centre: Vec3,
-    axis: Vec3,
-    radial: Vec3,
-    tangent: Vec3,
-    radius: f64,
+    kind: WrapKind,
+}
+
+enum WrapKind {
+    Cylinder {
+        /// The point of the axis level with where the sketch touches the wall.
+        centre: Vec3,
+        axis: Vec3,
+        radial: Vec3,
+        tangent: Vec3,
+        radius: f64,
+    },
+    Onto {
+        body: std::sync::Arc<solidcraft_engine::geom::Mesh>,
+        index: std::rc::Rc<solidcraft_engine::geom::MeshIndex>,
+        normal: Vec3,
+        /// How far over the sketch's plane the rays onto the body start.
+        top: f64,
+        /// The body's size: lines are cut into pieces of an 80th of it.
+        size: f64,
+    },
+}
+
+/// The face a sketch lies on, as looked up once per change of the model.
+#[derive(Clone)]
+enum WrapFace {
+    /// Its axis and radius.
+    Cylinder(Vec3, f64),
+    /// The body's mesh, its index, its middle and its size.
+    Other(std::sync::Arc<solidcraft_engine::geom::Mesh>, std::rc::Rc<solidcraft_engine::geom::MeshIndex>, Vec3, f64),
 }
 
 thread_local! {
-    /// The cylinders of the sketches asked about, by (revision, sketch): the face is looked up
+    /// The faces of the sketches asked about, by (revision, sketch): the face is looked up
     /// once per change of the model, not once a frame.
-    static SKETCH_WRAPS: std::cell::RefCell<(u64, std::collections::HashMap<u64, Option<(Vec3, Vec3, f64)>>)> = Default::default();
+    static SKETCH_WRAPS: std::cell::RefCell<(u64, std::collections::HashMap<u64, Option<WrapFace>>)> = Default::default();
 }
 
 impl SketchWrap {
-    /// The wrap of sketch `sid`, lying on `plane`; `None` for a sketch that is not on a
-    /// cylinder's side (or whose cylinder is not where its plane says, in a moved part).
+    /// The wrap of sketch `sid`, lying on `plane`; `None` for a sketch that is not on a round
+    /// face (or whose cylinder is not where its plane says, in a moved part).
     pub(crate) fn of(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, sid: u64, plane: &Plane) -> Option<SketchWrap> {
         let s = &app.session;
         let solidcraft_engine::doc::FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. } = &s.doc.feature(sid)?.kind else {
             return None;
         };
-        let cylinder = SKETCH_WRAPS.with(|cache| {
+        let found = SKETCH_WRAPS.with(|cache| {
             let mut cache = cache.borrow_mut();
             if cache.0 != s.revision {
                 *cache = (s.revision, Default::default());
             }
-            *cache.1.entry(sid).or_insert_with(|| face.cylinder_face(st))
+            cache
+                .1
+                .entry(sid)
+                .or_insert_with(|| {
+                    face.cylinder_face(st).map(|(_, a, r)| WrapFace::Cylinder(a, r)).or_else(|| {
+                        let body = face.curved_face_mesh(st)?;
+                        let (mut lo, mut hi) = (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+                        for p in &body.positions {
+                            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+                            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+                        }
+                        let size = (hi - lo).len();
+                        (size.is_finite() && size > 1e-9).then(|| {
+                            let index = std::rc::Rc::new(solidcraft_engine::geom::MeshIndex::new(&body));
+                            WrapFace::Other(body, index, (lo + hi) * 0.5, size)
+                        })
+                    })
+                })
+                .clone()
         });
-        let (_, axis, radius) = cylinder?;
         let radial = plane.normal().normalized()?;
-        if axis.dot(radial).abs() > 1e-6 || !(radius > 1e-9) {
-            return None;
+        match found? {
+            WrapFace::Cylinder(axis, radius) => {
+                if axis.dot(radial).abs() > 1e-6 || !(radius > 1e-9) {
+                    return None;
+                }
+                Some(SketchWrap { kind: WrapKind::Cylinder { centre: plane.origin - radial * radius, axis, radial, tangent: axis.cross(radial), radius } })
+            }
+            WrapFace::Other(body, index, middle, size) => {
+                let top = (middle - plane.origin).dot(radial) + size;
+                Some(SketchWrap { kind: WrapKind::Onto { body, index, normal: radial, top, size } })
+            }
         }
-        Some(SketchWrap { centre: plane.origin - radial * radius, axis, radial, tangent: axis.cross(radial), radius })
     }
 
-    /// A point of the sketch's plane, laid on the wall (a hair off it, to show over the face).
+    /// A point of the sketch's plane, laid on the face (a hair off it, to show over the face).
+    /// Past the body's outline there is nothing to land on: the point stays on the plane.
     pub(crate) fn point(&self, on_plane: Vec3) -> Vec3 {
-        let w = on_plane - self.centre;
-        let angle = w.dot(self.tangent) / self.radius;
-        let out = self.radius * 1.002 + 0.01;
-        self.centre + self.axis * w.dot(self.axis) + (self.radial * angle.cos() + self.tangent * angle.sin()) * out
+        match &self.kind {
+            WrapKind::Cylinder { centre, axis, radial, tangent, radius } => {
+                let w = on_plane - *centre;
+                let angle = w.dot(*tangent) / radius;
+                let out = radius * 1.002 + 0.01;
+                *centre + *axis * w.dot(*axis) + (*radial * angle.cos() + *tangent * angle.sin()) * out
+            }
+            WrapKind::Onto { body, index, normal, top, size } => {
+                let from = on_plane + *normal * *top;
+                match index.raycast(body, from, *normal * -1.0) {
+                    Some((t, _)) => from - *normal * (t - size * 0.002 - 0.01),
+                    None => on_plane,
+                }
+            }
+        }
     }
 
-    /// How many pieces a run round the wall is cut into: one for each 4° it turns.
+    /// How many pieces a run over the face is cut into: one for each 4° it turns round a
+    /// cylinder, one for each 80th of the body's size on any other face.
     fn pieces(&self, a: Vec3, b: Vec3) -> usize {
-        let turn = ((b - a).dot(self.tangent) / self.radius).abs();
-        ((turn / 4f64.to_radians()).ceil() as usize).clamp(1, 180)
+        match &self.kind {
+            WrapKind::Cylinder { tangent, radius, .. } => {
+                let turn = ((b - a).dot(*tangent) / radius).abs();
+                ((turn / 4f64.to_radians()).ceil() as usize).clamp(1, 180)
+            }
+            WrapKind::Onto { size, .. } => (((b - a).len() / (size / 80.0)).ceil() as usize).clamp(1, 180),
+        }
     }
 
-    /// A straight line of the sketch's plane as the points of its run round the wall.
+    /// A straight line of the sketch's plane as the points of its run over the face.
     pub(crate) fn line(&self, a: Vec3, b: Vec3) -> Vec<Vec3> {
         let n = self.pieces(a, b);
         (0..=n).map(|i| self.point(a + (b - a) * (i as f64 / n as f64))).collect()
     }
 
-    /// A triangle of the sketch's plane as the triangles that follow the wall.
+    /// A triangle of the sketch's plane as the triangles that follow the face.
     pub(crate) fn triangle(&self, tri: [Vec3; 3]) -> Vec<[Vec3; 3]> {
         let mut flat = vec![tri];
         let mut done = Vec::new();

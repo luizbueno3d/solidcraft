@@ -271,6 +271,43 @@ fn create_sketch_on_a_cylinder_s_side_and_extrude_wraps_it_round() {
     assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Extrude { .. })));
 }
 
+/// New Sketch on a ball seen from the top, clicked off its middle: the sketch lies on the plane
+/// touching the ball's top, square to the view, which does not turn. What is drawn shows
+/// projected onto the ball, and Extrude opens Emboss for it.
+#[test]
+fn create_sketch_on_a_ball_faces_the_view_and_lands_on_the_ball() {
+    use solidcraft_engine::geom::{Vec2, Vec3};
+    let mut h = Harness::new();
+    h.app.run("solid.sphere", json!({"radius":20})).unwrap();
+    h.app.animate_view("top");
+    h.frames(90);
+    assert!(h.app.cam.back().dot(Vec3::Z) > 0.999, "looking down: {:?}", h.app.cam.back());
+    h.app.start("sketch.create");
+    h.frames(4);
+    h.step(&json!({"click":{"world":[6.0,5.0,18.412]}})).unwrap();
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().map(|d| &d.error));
+    let id = h.app.session.active_sketch.expect("a sketch on the ball");
+    {
+        let st = h.app.session.world_state();
+        let ss = st.sketch(id).unwrap();
+        assert!((ss.plane.origin - Vec3::Z * 20.0).len() < 1e-3 && ss.plane.normal().dot(Vec3::Z) > 1.0 - 1e-6, "on the top, not where clicked: {:?}", ss.plane);
+        let wrap = crate::viewport::SketchWrap::of(&h.app, &st, id, &ss.plane).expect("a sketch on a ball is projected onto it");
+        let drawn = ss.plane.to_world(Vec2::new(6.0, 5.0));
+        let landed = wrap.point(drawn);
+        assert!((landed.len() - 20.0).abs() < 0.2 && (landed - drawn).cross(ss.plane.normal()).len() < 1e-9 && landed.z < 19.0, "{landed:?}");
+        let past = ss.plane.to_world(Vec2::new(30.0, 0.0));
+        assert!((wrap.point(past) - past).len() < 1e-9, "past the ball's outline it stays on the plane");
+        assert!(wrap.line(ss.plane.origin, ss.plane.to_world(Vec2::new(10.0, 0.0))).len() > 10);
+    }
+    h.frames(60);
+    assert!(h.app.cam.back().dot(Vec3::Z) > 0.999, "the view still looks down: {:?}", h.app.cam.back());
+    h.app.run("sketch.rectangle.two_point", json!({"p0":[-4,-3],"p1":[4,3]})).unwrap();
+    h.app.start("solid.extrude");
+    h.frames(3);
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { .. })), "Extrude opens Emboss");
+    assert_eq!(h.app.dialog.as_ref().unwrap().inputs[0].items, vec![Sel::Profile { sketch: id, index: 0 }]);
+}
+
 #[test]
 fn intersect_dialog_filters_geometry_or_whole_bodies_and_controls_projection_link() {
     let mut h = Harness::new();
