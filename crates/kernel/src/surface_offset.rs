@@ -211,7 +211,7 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 }
 
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
-fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
+pub(crate) fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
     let (u, v) = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
     let n = from_p3(mt::Point3::new(0.0, 0.0, 0.0) + s.normal(u, v));
     let n =

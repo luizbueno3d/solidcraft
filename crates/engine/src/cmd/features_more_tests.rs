@@ -724,6 +724,93 @@ fn a_sketch_on_a_ball_embosses_following_the_ball_or_flat() {
     }
 }
 
+/// Any round face takes a sketch where it is picked, and Emboss then offers both ways on it:
+/// following the face (raised or sunk evenly along it) or straight off the sketch (a flat top
+/// or floor). A cone, a ring, a cylinder, a rounded edge and a free-form revolved face.
+#[test]
+fn round_faces_take_a_sketch_and_emboss_following_them_or_straight() {
+    use solidcraft_geom::Vec3;
+    type Make = fn(&mut Session);
+    let shapes: [(&str, Make, [f64; 3]); 5] = [
+        ("cone", |s| drop(run(s, "solid.cone", json!({"radius": 15, "height": 20}))), [7.5, 0., 10.]),
+        ("ring", |s| drop(run(s, "solid.torus", json!({"major": 20, "minor": 6}))), [20., 0., 6.]),
+        ("cylinder", |s| drop(run(s, "solid.cylinder", json!({"radius": 20, "height": 30}))), [0., -20., 15.]),
+        (
+            "rounded edge",
+            |s| {
+                run(s, "solid.box", json!({"length": 40, "width": 40, "height": 20}));
+                run(s, "solid.fillet", json!({"edges": [[40, 20, 20]], "radius": 8}));
+            },
+            [32. + 32.0_f64.sqrt(), 20., 12. + 32.0_f64.sqrt()],
+        ),
+        (
+            "free-form",
+            |s| {
+                run(s, "sketch.create", json!({"plane": "XZ", "name": "Profile"}));
+                run(s, "sketch.line", json!({"points": [[16, 30], [0, 30], [0, 0], [15, 0]]}));
+                run(s, "sketch.spline.fit_point", json!({"points": [[15, 0], [20, 10], [12, 20], [16, 30]]}));
+                run(s, "sketch.finish", json!({}));
+                run(s, "solid.revolve", json!({"sketch": "Profile", "axis": "Z", "angle": 360}));
+            },
+            [20., 0., 10.],
+        ),
+    ];
+    for (shape, make, near) in shapes {
+        for (mode, follow) in [("emboss", true), ("deboss", true), ("emboss", false), ("deboss", false)] {
+            let what = format!("{shape} {mode} follow={follow}");
+            let mut s = Session::default();
+            make(&mut s);
+            assert!(s.model.results.iter().all(|f| f.error.is_none()), "{what}: {:?}", s.model.results);
+            let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().measure().volume;
+            let before = volume(&s);
+            // A point of the face itself: where the shape says, or on the free-form face (whose
+            // place is not known exactly) the facet corner furthest out near it.
+            let near = Vec3::new(near[0], near[1], near[2]);
+            let mesh = s.model.state().bodies[0].mesh();
+            let pick = if shape == "free-form" {
+                *mesh.positions.iter().filter(|p| p.y.abs() < 3. && p.x > 0. && (p.z.abs() - 10.).abs() < 5.).max_by(|a, b| a.x.hypot(a.y).total_cmp(&b.x.hypot(b.y))).unwrap()
+            } else {
+                near
+            };
+            run(&mut s, "sketch.create", json!({"plane": {"face": [pick.x, pick.y, pick.z]}, "name": "Top"}));
+            let plane = s.model.state().sketch(s.active_sketch.unwrap()).unwrap().plane;
+            assert!(plane.origin.dist(pick) < 0.2, "{what}: the sketch touches the face where picked: {plane:?} {pick:?}");
+            run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-3, -2], "p1": [3, 2]}));
+            run(&mut s, "sketch.finish", json!({}));
+            run(&mut s, "solid.emboss", json!({"sketch": "Top", "profiles": "all", "depth": 1, "mode": mode, "follow": follow}));
+            assert!(s.model.results.iter().all(|f| f.error.is_none()), "{what}: {:?}", s.model.results);
+            let solidcraft_doc::FeatureKind::Emboss { face, follow: along, .. } = &s.doc.features.last().unwrap().kind else { panic!("{what}") };
+            assert_eq!(face.is_some() || *along, follow, "{what}");
+            assert_eq!(s.model.state().bodies.len(), 1, "{what}");
+            assert_eq!(s.model.state().bodies[0].body.shell_count(), 1, "{what}");
+            let changed = volume(&s) - before;
+            // The profile is 6 by 4 and the depth 1: along the face that is about 24 either
+            // way; straight, a flat top holds more than that over a face curving away, and a
+            // flat floor leaves less.
+            let n = plane.normal();
+            let inside = s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap();
+            match (mode, follow) {
+                ("emboss", true) => assert!((18.0..30.0).contains(&changed), "{what}: {changed}"),
+                ("deboss", true) => assert!((-30.0..-18.0).contains(&changed), "{what}: {changed}"),
+                ("emboss", false) => {
+                    assert!(changed > 23.5, "{what}: {changed}");
+                    // Flat on top, a depth over the sketch plane, out to the profile's corner.
+                    let corner = plane.to_world(solidcraft_geom::Vec2::new(2.8, 1.8));
+                    assert!(inside.contains(corner + n * 0.9) && !inside.contains(corner + n * 1.1), "{what}");
+                }
+                _ => {
+                    assert!((-24.5..-3.0).contains(&changed), "{what}: {changed}");
+                    assert!(!inside.contains(plane.origin - n * 0.9) && inside.contains(plane.origin - n * 1.1), "{what}");
+                }
+            }
+            let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+            loaded.refresh();
+            assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{what}: {:?}", loaded.model.results);
+            assert!((volume(&loaded) - before - changed).abs() < 1e-3, "{what}");
+        }
+    }
+}
+
 #[test]
 fn cylinder_small_chord_pick_is_saved_on_the_exact_surface() {
     let mut s = Session::default();

@@ -248,12 +248,12 @@ fn create_sketch_on_a_cylinder_s_side_and_extrude_wraps_it_round() {
         assert!(wrap.line(ss.plane.origin, ss.plane.to_world(solidcraft_engine::geom::Vec2::new(10.0, 0.0))).len() > 10);
         assert!(wrap.triangle([ss.plane.origin, ss.plane.to_world(solidcraft_engine::geom::Vec2::new(10.0, 0.0)), ss.plane.to_world(solidcraft_engine::geom::Vec2::new(0.0, 4.0))]).len() > 8);
     }
-    // Kept flat by its own switch: not wrapped, and Extrude stays Extrude.
+    // Kept flat by its own switch: not wrapped, and Extrude opens Emboss set to go straight.
     h.app.run("sketch.options", json!({"wrap_round": false})).unwrap();
     assert!(h.app.session.doc.sketch(id).unwrap().view.flat_on_round);
     h.app.start("solid.extrude");
     h.frames(3);
-    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Extrude { .. })), "a flat sketch extrudes");
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { follow: false, .. })), "a flat sketch goes straight");
     h.app.dialog = None;
     h.app.run("sketch.edit", json!({"sketch": id})).ok();
     h.app.run("sketch.options", json!({"sketch": id, "wrap_round": true})).unwrap();

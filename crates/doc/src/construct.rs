@@ -502,6 +502,36 @@ fn surface_normal(s: FaceSurface, p: Vec3) -> Option<(Vec3, Vec3)> {
     }
 }
 
+/// On a face that is none of the exact kinds (a free-form one), the point of it nearest `at`
+/// and the face's outward normal there, from its facets' smooth normals.
+fn free_form_normal(st: &ModelState, face: &GeoRef, at: Vec3) -> Option<(Vec3, Vec3)> {
+    let GeoRef::Face { at: pick, name } = face else { return None };
+    let (b, index, _) = face_of(st, *pick, name).ok()?;
+    if b.body.is_mesh() {
+        return None;
+    }
+    let mesh = b.mesh();
+    let mut best: Option<(f64, Vec3, Vec3)> = None;
+    for (tri, f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        if *f as usize != index {
+            continue;
+        }
+        let Some([a, b, c]) = mesh.tri(tri) else { continue };
+        let q = crate::naming::closest(at, a, b, c);
+        let d = q.dist(at);
+        if best.is_some_and(|(nearest, _, _)| d >= nearest) {
+            continue;
+        }
+        let flat = (b - a).cross(c - a);
+        // The corner normals, weighted by the areas opposite them.
+        let weights = [(b - q).cross(c - q).len(), (c - q).cross(a - q).len(), (a - q).cross(b - q).len()];
+        let smooth = tri.iter().zip(weights).filter_map(|(i, w)| mesh.normals.get(*i as usize).map(|n| *n * w)).fold(Vec3::ZERO, |sum, n| sum + n);
+        let Some(n) = smooth.normalized().filter(|n| n.dot(flat) > 0.0).or_else(|| flat.normalized()) else { continue };
+        best = Some((d, q, n));
+    }
+    best.map(|(_, q, n)| (q, n))
+}
+
 /// A point over `s` where the face turns towards `towards` (a reference plane's normal): around
 /// the axis of a cylinder, cone or torus, turned `angle` about it; straight at it on a sphere. Of
 /// the two sides, the one `at` is on (#8822).
@@ -725,7 +755,14 @@ pub(crate) fn resolve_geo_plane(ctx: &Ctx, p: &PlaneRef) -> Result<Plane> {
             Plane::new(pa, pb - pa, pc - pa).ok_or_else(degenerate)
         }
         PlaneRef::Tangent { face, at, reference, angle } => {
-            let (s, _) = face_surface_at(ctx, face)?;
+            let s = match face_surface_at(ctx, face) {
+                Ok((s, _)) => s,
+                // A free-form face: the plane touching it where it was picked, from its facets.
+                Err(e) => {
+                    let (on, n) = reference.is_none().then_some(face.as_ref()).and_then(|f| free_form_normal(ctx.st, f, *at)).ok_or(e)?;
+                    return Plane::from_normal(on, n).ok_or_else(degenerate);
+                }
+            };
             let at = match reference {
                 Some(r) => {
                     let towards = plane(ctx, r)?.normal().normalized().ok_or_else(degenerate)?;
@@ -776,22 +813,21 @@ impl GeoRef {
     }
 
     /// The mesh of the body a picked face is on, when the face is round but not a cylinder's
-    /// side (a cone, sphere or torus): what a sketch on the plane touching it is projected onto.
+    /// side (a cone, sphere, torus or free-form face): what a sketch on the plane touching it is projected onto.
     pub fn curved_face_mesh(&self, st: &ModelState) -> Option<std::sync::Arc<solidcraft_geom::Mesh>> {
         let GeoRef::Face { at, name } = self else { return None };
         let (b, index, _) = face_of(st, *at, name).ok()?;
-        match kernel::face_surface(&b.body, index)? {
-            FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. } => None,
+        match kernel::face_surface(&b.body, index) {
+            Some(FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. }) => None,
+            _ if b.body.is_mesh() => None,
             _ => Some(b.mesh()),
         }
     }
 
-    /// A picked face that is round now (a cylinder, cone, sphere or torus), not flat.
+    /// A picked face that is round now (a cylinder, cone, sphere, torus or free-form face), not flat.
     pub fn is_round_face(&self, st: &ModelState) -> bool {
-        matches!(
-            self.face_surface(st),
-            Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. } | FaceSurface::Sphere { .. } | FaceSurface::Torus { .. })
-        )
+        let GeoRef::Face { at, name } = self else { return false };
+        face_of(st, *at, name).is_ok_and(|(b, index, _)| !b.body.is_mesh() && !matches!(kernel::face_surface(&b.body, index), Some(FaceSurface::Plane { .. })))
     }
 
     fn face_surface(&self, st: &ModelState) -> Option<FaceSurface> {

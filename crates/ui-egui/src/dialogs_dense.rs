@@ -777,12 +777,17 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, ui: &mut egui::Ui) -> boo
             enter |= hint_row(ui, "Depth", depth, tr("to the next face"));
             ui_kit::options(ui, "feature_options", &mut [("Flip", flip)]);
         }
-        Kind::Emboss { depth, deboss } => {
+        Kind::Emboss { depth, deboss, follow } => {
             enter |= expr_row(ui, "Depth", depth);
             form_row(ui, "Type", |ui| {
                 let mut i = usize::from(*deboss);
                 ui_kit::segmented(ui, &mut i, &["Emboss", "Deboss"], Default::default());
                 *deboss = i == 1;
+            });
+            form_row(ui, "On a round face", |ui| {
+                let mut i = usize::from(!*follow);
+                ui_kit::segmented(ui, &mut i, &["Follow the face", "Straight"], Default::default());
+                *follow = i == 0;
             });
             ui.add(egui::Label::new(crate::i18n::tr("ui.emboss_wrap_any_note")).wrap());
         }

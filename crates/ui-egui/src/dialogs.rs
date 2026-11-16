@@ -149,10 +149,12 @@ crate::dialog_descriptor::dialog_descriptors! {
             operation: usize = 0 => op_index(operation),
         } => json!({"diameter": diameter, "operation": OPS.get(*operation).copied().unwrap_or("new")});
         Emboss("solid.emboss", "EMBOSS", [("Profiles", PROFILES, true), ("Target Face (optional)", FACES, false)],
-            FeatureKind::Emboss { depth, deboss, .. }) {
+            FeatureKind::Emboss { depth, deboss, follow, face, .. }) {
             depth: String = "1 mm".into() => shown_expr(depth, ValueKind::Length),
             deboss: bool = false => *deboss,
-        } => json!({"depth": depth, "mode": if *deboss { "deboss" } else { "emboss" }});
+            // On a round face: along the face (wrapped or projected), or straight off the sketch.
+            follow: bool = true => *follow || face.is_some(),
+        } => json!({"depth": depth, "mode": if *deboss { "deboss" } else { "emboss" }, "follow": follow});
         ; custom {
             /// Pick a plane or planar face; the sketch starts on it at once.
             Sketch,
@@ -1236,6 +1238,13 @@ impl Dialog {
         {
             inp.items = outermost_profiles(&ss.profiles).map(|index| Sel::Profile { sketch, index }).collect();
         }
+        // A sketch on a round face kept flat by its own option starts on Straight.
+        if let Kind::Emboss { follow, .. } = &mut d.kind
+            && let Some(sketch) = cylinder_side_sketch(s)
+            && s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round)
+        {
+            *follow = false;
+        }
         d.sync_thread(s);
         d.sync_material(s);
         d.advance();
@@ -1909,10 +1918,6 @@ fn cylinder_side_sketch(s: &Session) -> Option<u64> {
     let FeatureKind::Sketch { plane: solidcraft_engine::doc::PlaneRef::Tangent { face, .. }, .. } = &s.doc.feature(sketch)?.kind else {
         return None;
     };
-    // Kept flat by its own option: an ordinary sketch to Extrude.
-    if s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round) {
-        return None;
-    }
     face.is_round_face(&s.model.state()).then_some(sketch)
 }
 
@@ -4118,8 +4123,8 @@ fn round_face_facing_viewer(app: &SolveApp, sel: &Sel) -> Option<Sel> {
     let Sel::Face { body, index, .. } = sel else { return None };
     let st = app.session.world_state();
     let b = st.body(body)?;
-    let surface = kernel::guard("round face", || Ok(kernel::face_surface(&b.body, *index))).ok().flatten()?;
-    if matches!(surface, FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. }) {
+    let surface = kernel::guard("round face", || Ok(kernel::face_surface(&b.body, *index))).ok()?;
+    if matches!(surface, Some(FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. })) || b.body.is_mesh() {
         return None;
     }
     let back = app.cam.back().normalized()?;
@@ -4144,7 +4149,7 @@ fn round_face_facing_viewer(app: &SolveApp, sel: &Sel) -> Option<Sel> {
         return None;
     }
     // A ball's is known exactly; the triangles only say that the face reaches it.
-    if let FaceSurface::Sphere { center, radius } = surface {
+    if let Some(FaceSurface::Sphere { center, radius }) = surface {
         let exact = center + back * radius;
         if exact.dist(point) < radius * 0.2 {
             point = exact;

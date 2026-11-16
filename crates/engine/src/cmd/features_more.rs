@@ -35,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("solid.emboss", "Emboss", emboss)
         .at("SOLID", "CREATE")
         .icon("emboss")
-        .params("sketch, profiles?; depth; mode?: emboss|deboss; targets?; face?: world point [x,y,z] selecting a planar face, a cylindrical wall (inferred when exactly one supported tangent cylinder matches the selected profiles) or any other face; follow?: bool (project the profiles along the sketch normal onto the faces under them and raise or sink them along those faces; the default for a face that is neither flat nor a cylinder, and for a sketch on the plane touching one)"),
+        .params("sketch, profiles?; depth; mode?: emboss|deboss; targets?; face?: world point [x,y,z] selecting a planar face, a cylindrical wall (inferred when exactly one supported tangent cylinder matches the selected profiles) or any other face; follow?: bool (on a round face. true: the profiles follow the face, wrapped round a cylinder's wall, or projected along the sketch normal onto any other face and raised or sunk along it. false: they go straight, square to the sketch, with a flat top or floor. Default: the sketch's own wrap_round option)"),
     CommandSpec::new("solid.replace_face", "Replace Face", replace_face)
         .at("SOLID", "MODIFY")
         .icon("replace_face")
@@ -188,7 +188,9 @@ fn emboss(s: &mut Session, p: &Value) -> Result<Value> {
     let mut targets = string_list(cmd, p, "targets")?;
     // A sketch on the plane touching a round face: its profiles go onto that face (wrapped
     // round a cylinder's side, projected onto any other face) unless the sketch is kept flat.
-    let flat = s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round);
+    // `follow` chooses for this feature; left out, the sketch's own option does.
+    let wanted = p.get("follow").filter(|v| !v.is_null()).map(|v| v.as_bool().ok_or_else(|| bad(cmd, "`follow` must be true or false"))).transpose()?;
+    let flat = wanted.map_or_else(|| s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round), |follow| !follow);
     let on_round = matches!(s.doc.feature(sketch).map(|f| &f.kind), Some(FeatureKind::Sketch { plane: solidcraft_doc::PlaneRef::Tangent { .. }, .. }));
     let mut round_pick = false;
     let face = if let Some(value) = p.get("face") {
@@ -249,6 +251,11 @@ fn emboss(s: &mut Session, p: &Value) -> Result<Value> {
                 targets = vec![name.to_owned()];
                 None
             }
+            // Straight onto a cylinder's wall: only the body is taken from the pick.
+            Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) if flat => {
+                targets = vec![name.to_owned()];
+                None
+            }
             Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => {
                 if targets.len() > 1 {
                     return Err(bad(cmd, "cylinder emboss needs one selected target body"));
@@ -270,22 +277,23 @@ fn emboss(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     } else {
-        let inferred = if flat { None } else { infer_emboss_selection(s, sketch, &profiles, &depth, deboss, &targets)? };
+        // No wall to wrap round (the profiles run past a rounded edge's ends, say): on a sketch
+        // touching a round face they are projected onto the faces under them instead.
+        let inferred = if flat {
+            None
+        } else {
+            match infer_emboss_selection(s, sketch, &profiles, &depth, deboss, &targets) {
+                Ok(found) => found,
+                Err(_) if on_round => None,
+                Err(e) => return Err(e),
+            }
+        };
         if let Some(face) = &inferred {
             targets = vec![face.body.0.clone()];
         }
         inferred
     };
-    let follow = match p.get("follow").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let on = v.as_bool().ok_or_else(|| bad(cmd, "`follow` must be true or false"))?;
-            if on && face.is_some() {
-                return Err(bad(cmd, "`follow` is for faces other than a cylinder's wall, which the profiles wrap round"));
-            }
-            on
-        }
-        None => face.is_none() && (round_pick || (on_round && !flat)),
-    };
+    let follow = face.is_none() && wanted != Some(false) && (round_pick || (on_round && !flat));
     add_feature(
         s,
         p,

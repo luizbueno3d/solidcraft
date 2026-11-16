@@ -1,52 +1,82 @@
 {
   "en": {
     "click a plane or a face, flat or round": "click a plane or a face, flat or round",
-    "ui.emboss_wrap_any_note": "Profiles on a sketch touching a cylinder's side wrap round it, up to half way. Pick a wall to choose a target.",
-    "ui.palette_wrap_round": "Wrap round the face"
+    "ui.emboss_wrap_any_note": "On a round face, Follow raises or sinks the profiles along the face: wrapped round a cylinder's side (up to half way), projected onto any other face. Straight pushes them square to the sketch, with a flat top or floor.",
+    "ui.palette_wrap_round": "Wrap round the face",
+    "On a round face": "On a round face",
+    "Follow the face": "Follow the face",
+    "Straight": "Straight"
   },
   "ar": {
     "click a plane or a face, flat or round": "انقر على مستوى أو وجه، مستوٍ أو دائري",
-    "ui.emboss_wrap_any_note": "الأشكال في رسم يلامس جانب أسطوانة تلتف حوله حتى نصف المحيط. اختر جدارًا لتحديد الهدف.",
-    "ui.palette_wrap_round": "لفّ حول الوجه"
+    "ui.emboss_wrap_any_note": "على وجه مستدير، «اتبع الوجه» يرفع الأشكال أو يغوّرها على امتداد الوجه: ملفوفة حول جانب الأسطوانة (حتى منتصفها)، أو مسقطة على أي وجه آخر. «مستقيم» يدفعها عموديًا على الرسم، بقمة أو قاع مستوٍ.",
+    "ui.palette_wrap_round": "لفّ حول الوجه",
+    "On a round face": "على وجه مستدير",
+    "Follow the face": "اتبع الوجه",
+    "Straight": "مستقيم"
   },
   "de": {
     "click a plane or a face, flat or round": "Ebene oder Fläche anklicken, eben oder rund",
-    "ui.emboss_wrap_any_note": "Profile auf einer Skizze, die die Mantelfläche eines Zylinders berührt, werden um ihn gewickelt, bis zur Hälfte des Umfangs. Wählen Sie eine Wand als Ziel.",
-    "ui.palette_wrap_round": "Um die Fläche wickeln"
+    "ui.emboss_wrap_any_note": "Auf einer runden Fläche hebt oder senkt „Der Fläche folgen“ die Profile entlang der Fläche: um die Zylinderwand gewickelt (bis zur Hälfte) oder auf jede andere Fläche projiziert. „Gerade“ schiebt sie senkrecht zur Skizze, mit ebener Ober- oder Bodenfläche.",
+    "ui.palette_wrap_round": "Um die Fläche wickeln",
+    "On a round face": "Auf runder Fläche",
+    "Follow the face": "Der Fläche folgen",
+    "Straight": "Gerade"
   },
   "es": {
     "click a plane or a face, flat or round": "hacer clic en un plano o una cara, plana o redonda",
-    "ui.emboss_wrap_any_note": "Los perfiles de un boceto tangente al lateral de un cilindro se enrollan a su alrededor, hasta media vuelta. Elija una pared como destino.",
-    "ui.palette_wrap_round": "Enrollar alrededor de la cara"
+    "ui.emboss_wrap_any_note": "En una cara redonda, «Seguir la cara» eleva o hunde los perfiles a lo largo de la cara: enrollados en el lado de un cilindro (hasta la mitad) o proyectados sobre cualquier otra cara. «Recto» los empuja perpendiculares al boceto, con la parte superior o el fondo planos.",
+    "ui.palette_wrap_round": "Enrollar alrededor de la cara",
+    "On a round face": "En una cara redonda",
+    "Follow the face": "Seguir la cara",
+    "Straight": "Recto"
   },
   "fr": {
     "click a plane or a face, flat or round": "cliquer sur un plan ou une face, plane ou ronde",
-    "ui.emboss_wrap_any_note": "Les profils d'une esquisse tangente au côté d'un cylindre s'enroulent autour, jusqu'à un demi-tour. Choisissez une paroi comme cible.",
-    "ui.palette_wrap_round": "Enrouler autour de la face"
+    "ui.emboss_wrap_any_note": "Sur une face ronde, « Suivre la face » élève ou creuse les profils le long de la face : enroulés autour du côté d'un cylindre (jusqu'à la moitié) ou projetés sur toute autre face. « Droit » les pousse perpendiculairement à l'esquisse, avec un dessus ou un fond plat.",
+    "ui.palette_wrap_round": "Enrouler autour de la face",
+    "On a round face": "Sur une face ronde",
+    "Follow the face": "Suivre la face",
+    "Straight": "Droit"
   },
   "he": {
     "click a plane or a face, flat or round": "לחצו על מישור או על פאה, שטוחה או מעוגלת",
-    "ui.emboss_wrap_any_note": "פרופילים בסקיצה המשיקה לדופן גליל נכרכים סביבו, עד חצי היקף. בחרו דופן כדי לקבוע יעד.",
-    "ui.palette_wrap_round": "כריכה סביב הפאה"
+    "ui.emboss_wrap_any_note": "על פאה עגולה, «לעקוב אחר הפאה» מבליט או משקיע את הפרופילים לאורך הפאה: כרוכים סביב דופן הגליל (עד חצי היקף) או מוטלים על כל פאה אחרת. «ישר» דוחף אותם בניצב לסקיצה, עם חלק עליון או תחתית שטוחים.",
+    "ui.palette_wrap_round": "כריכה סביב הפאה",
+    "On a round face": "על פאה עגולה",
+    "Follow the face": "לעקוב אחר הפאה",
+    "Straight": "ישר"
   },
   "it": {
     "click a plane or a face, flat or round": "fare clic su un piano o una faccia, piana o tonda",
-    "ui.emboss_wrap_any_note": "I profili di uno schizzo tangente al fianco di un cilindro si avvolgono attorno ad esso, fino a mezzo giro. Scegli una parete come destinazione.",
-    "ui.palette_wrap_round": "Avvolgi attorno alla faccia"
+    "ui.emboss_wrap_any_note": "Su una faccia curva, «Segui la faccia» alza o incava i profili lungo la faccia: avvolti attorno al lato di un cilindro (fino a metà) o proiettati su qualsiasi altra faccia. «Dritto» li spinge perpendicolari allo schizzo, con sommità o fondo piani.",
+    "ui.palette_wrap_round": "Avvolgi attorno alla faccia",
+    "On a round face": "Su una faccia curva",
+    "Follow the face": "Segui la faccia",
+    "Straight": "Dritto"
   },
   "ja": {
     "click a plane or a face, flat or round": "平面か面（平らでも丸くても）をクリック",
-    "ui.emboss_wrap_any_note": "円柱の側面に接するスケッチのプロファイルは、半周まで側面に巻き付きます。対象を選ぶには壁面をクリックします。",
-    "ui.palette_wrap_round": "面に巻き付ける"
+    "ui.emboss_wrap_any_note": "丸い面の上では、「面に沿わせる」はプロファイルを面に沿って浮き出しまたは彫り込みます。円柱の側面には巻き付け（半周まで）、その他の面には投影します。「まっすぐ」はスケッチに垂直に押し出し、上面または底面は平らになります。",
+    "ui.palette_wrap_round": "面に巻き付ける",
+    "On a round face": "丸い面の上",
+    "Follow the face": "面に沿わせる",
+    "Straight": "まっすぐ"
   },
   "vi": {
     "click a plane or a face, flat or round": "nhấp vào một mặt phẳng hoặc một mặt, phẳng hay cong",
-    "ui.emboss_wrap_any_note": "Các biên dạng trên bản phác tiếp xúc với mặt bên hình trụ sẽ quấn quanh nó, tối đa nửa vòng. Chọn một thành để đặt mục tiêu.",
-    "ui.palette_wrap_round": "Quấn quanh mặt"
+    "ui.emboss_wrap_any_note": "Trên mặt cong, «Theo mặt» làm nổi hoặc chìm các biên dạng dọc theo mặt: quấn quanh thành trụ (tối đa nửa vòng) hoặc chiếu lên bất kỳ mặt nào khác. «Thẳng» đẩy chúng vuông góc với bản phác, với đỉnh hoặc đáy phẳng.",
+    "ui.palette_wrap_round": "Quấn quanh mặt",
+    "On a round face": "Trên mặt cong",
+    "Follow the face": "Theo mặt",
+    "Straight": "Thẳng"
   },
   "zh": {
     "click a plane or a face, flat or round": "单击平面或面（平面或圆面均可）",
-    "ui.emboss_wrap_any_note": "与圆柱侧面相切的草图上的轮廓会沿侧面包覆，最多半圈。单击壁面可选择目标。",
-    "ui.palette_wrap_round": "包覆到面上"
+    "ui.emboss_wrap_any_note": "在圆面上，“沿面”让轮廓沿着面凸起或凹陷：包覆到圆柱侧面（最多半圈），或投影到任何其他面上。“直线”则垂直于草图推出，顶面或底面是平的。",
+    "ui.palette_wrap_round": "包覆到面上",
+    "On a round face": "在圆面上",
+    "Follow the face": "沿面",
+    "Straight": "直线"
   }
 }
