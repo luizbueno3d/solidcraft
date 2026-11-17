@@ -1178,7 +1178,7 @@ fn coil_and_loft_to_a_point() {
     // Pyramid: a square lofted to a point.
     let mut s = Session::default();
     run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Base"}));
-    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-10, -10], "p1": [10, 10]}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-8.5, -8.5], "p1": [8.5, 8.5]}));
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 30], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "Top"}));
     run(&mut s, "sketch.point", json!({"point": [0, 0], "id": "apex"}));
@@ -2699,4 +2699,67 @@ fn align_axes_are_world_axes_on_a_placed_component() {
     assert!(near(after.min.x, before.min.x) && near(after.max.x, before.max.x), "x: {after:?}");
     assert!(near(after.min.y, before.min.y + 20.0) && near(after.max.y, before.max.y + 20.0), "y: {after:?}");
     assert!(near(after.min.z, before.min.z) && near(after.max.z, before.max.z), "z: {after:?}");
+}
+
+/// A word on a ball follows it, raised or sunk: every letter in one body, and within the time
+/// a person waits for (each letter is cut on its own from the ball grown or shrunk whole).
+#[test]
+fn text_on_a_ball_follows_it_raised_and_sunk() {
+    for mode in ["emboss", "deboss"] {
+        let mut s = Session::default();
+        run(&mut s, "solid.sphere", json!({"radius": 20}));
+        let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let before = volume(&s);
+        run(&mut s, "sketch.create", json!({"plane": {"face": [0, 0, 20]}, "name": "Label"}));
+        run(&mut s, "sketch.text", json!({"text": "Hello", "at": [-8, -2], "height": 5}));
+        run(&mut s, "sketch.finish", json!({}));
+        let started = std::time::Instant::now();
+        run(&mut s, "solid.emboss", json!({"sketch": "Label", "profiles": "all", "depth": 0.5, "mode": mode}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{mode}: {:?}", s.model.results);
+        assert!(started.elapsed().as_secs() < 90, "{mode}: {:?}", started.elapsed());
+        eprintln!("text on a ball, {mode}: {:?}", started.elapsed());
+        assert!(matches!(&s.doc.features.last().unwrap().kind, solidcraft_doc::FeatureKind::Emboss { follow: true, .. }), "{mode}");
+        assert_eq!(s.model.state().bodies.len(), 1);
+        assert_eq!(s.model.state().bodies[0].body.shell_count(), 1, "{mode}");
+        let changed = volume(&s) - before;
+        assert!(if mode == "emboss" { (2.0..20.0).contains(&changed) } else { (-20.0..-2.0).contains(&changed) }, "{mode}: {changed}");
+        // Nothing of the raised letters stands further from the ball's centre than the depth.
+        let reach = s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().positions.iter().map(|v| v.len()).fold(0.0, f64::max);
+        assert!(reach < 20.0 + if mode == "emboss" { 0.51 } else { 0.01 }, "{mode}: {reach}");
+    }
+}
+
+/// A sketch on a dome's side whose profile runs down onto the plate the dome stands on: the
+/// raised or sunk part follows the dome and the plate, across the sharp edge between them.
+#[test]
+fn a_profile_running_off_a_dome_onto_its_plate_follows_both() {
+    for mode in ["emboss", "deboss"] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 5, "body_name": "Plate"}));
+        run(&mut s, "solid.sphere", json!({"radius": 15, "center": [30, 30, 5], "operation": "new", "body_name": "Dome"}));
+        run(&mut s, "solid.combine", json!({"target": "Plate", "tools": ["Dome"], "operation": "join"}));
+        assert_eq!(s.model.state().bodies.len(), 1);
+        let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let before = volume(&s);
+        // On the dome, 30° up from the plate; the square reaches 8.5 mm either way, past the
+        // foot of the dome.
+        let (c, sn) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        run(&mut s, "sketch.create", json!({"plane": {"face": [30.0 + 15.0 * c, 30, 5.0 + 15.0 * sn]}, "name": "Tab"}));
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-8.5, -8.5], "p1": [8.5, 8.5]}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch": "Tab", "profiles": "all", "depth": 0.5, "mode": mode, "follow": true}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{mode}: {:?}", s.model.results);
+        assert_eq!(s.model.state().bodies.len(), 1);
+        assert_eq!(s.model.state().bodies[0].body.shell_count(), 1, "{mode}");
+        let changed = volume(&s) - before;
+        assert!(if mode == "emboss" { (100.0..400.0).contains(&changed) } else { (-400.0..-100.0).contains(&changed) }, "{mode}: {changed}");
+        let mesh = s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap();
+        // 0.25 over the plate and 0.25 off the dome, near the foot of the dome under the profile.
+        let on_plate = solidcraft_geom::Vec3::new(30.0 + 15.6, 30.0, 5.25);
+        let on_dome = solidcraft_geom::Vec3::new(30.0 + 15.25 * c, 30.0, 5.0 + 15.25 * sn);
+        assert_eq!(mesh.contains(on_plate), mode == "emboss", "{mode}");
+        assert_eq!(mesh.contains(on_dome), mode == "emboss", "{mode}");
+        let under_plate = solidcraft_geom::Vec3::new(30.0 + 15.6, 30.0, 4.75);
+        assert_eq!(mesh.contains(under_plate), mode == "emboss", "{mode}");
+    }
 }
