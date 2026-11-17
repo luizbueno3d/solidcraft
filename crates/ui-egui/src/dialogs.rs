@@ -1238,12 +1238,10 @@ impl Dialog {
         {
             inp.items = outermost_profiles(&ss.profiles).map(|index| Sel::Profile { sketch, index }).collect();
         }
-        // A sketch on a round face kept flat by its own option starts on Straight.
-        if let Kind::Emboss { follow, .. } = &mut d.kind
-            && let Some(sketch) = cylinder_side_sketch(s)
-            && s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round)
-        {
-            *follow = false;
+        // Emboss starts on Follow only on a sketch on a round face that is not kept flat by its
+        // own option: a sketch on a flat plane embosses straight unless Follow is chosen.
+        if let Kind::Emboss { follow, .. } = &mut d.kind {
+            *follow = cylinder_side_sketch(s).is_some_and(|sketch| !s.doc.sketch(sketch).is_ok_and(|sk| sk.view.flat_on_round));
         }
         d.sync_thread(s);
         d.sync_material(s);

@@ -2763,3 +2763,43 @@ fn a_profile_running_off_a_dome_onto_its_plate_follows_both() {
         assert_eq!(mesh.contains(under_plate), mode == "emboss", "{mode}");
     }
 }
+
+/// Follow on a sketch on a flat plane: held slantwise over a block's edge, the profile goes
+/// onto both faces and follows them across the edge. Left out, or false, it is the plain emboss.
+#[test]
+fn follow_on_a_flat_plane_s_sketch_goes_onto_the_faces_under_it() {
+    let a = 0.5f64.sqrt();
+    for mode in ["emboss", "deboss"] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10}));
+        let volume = |s: &Session| s.model.state().bodies[0].body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let before = volume(&s);
+        // Over the top edge at x = 20, facing it half from above and half from the side.
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [22, 10, 12], "x_dir": [0, 1, 0], "y_dir": [-a, 0, a]}, "name": "Slant"}));
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-3, -2], "p1": [3, 2]}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch": "Slant", "profiles": "all", "depth": 1, "mode": mode, "follow": true}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{mode}: {:?}", s.model.results);
+        assert!(matches!(&s.doc.features.last().unwrap().kind, solidcraft_doc::FeatureKind::Emboss { follow: true, face: None, .. }), "{mode}");
+        assert_eq!(s.model.state().bodies[0].body.shell_count(), 1, "{mode}");
+        // 24 mm² seen along the sketch, each face leaning 45° from it.
+        let changed = volume(&s) - before;
+        let expected = 24.0 * 2f64.sqrt() * if mode == "emboss" { 1.0 } else { -1.0 };
+        assert!((changed - expected).abs() < 0.3, "{mode}: {changed}");
+        let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+        loaded.refresh();
+        assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{mode}: {:?}", loaded.model.results);
+        assert!((volume(&loaded) - before - changed).abs() < 1e-3);
+    }
+    // On a flat face, without Follow and with it switched off: the plain emboss, as ever.
+    for follow in [json!(null), json!(false)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10}));
+        run(&mut s, "sketch.create", json!({"plane": {"face": [10, 10, 10]}, "name": "Top"}));
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-3, -2], "p1": [3, 2]}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch": "Top", "profiles": "all", "depth": 1, "follow": follow}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{follow}: {:?}", s.model.results);
+        assert!(matches!(&s.doc.features.last().unwrap().kind, solidcraft_doc::FeatureKind::Emboss { follow: false, .. }), "{follow}");
+    }
+}

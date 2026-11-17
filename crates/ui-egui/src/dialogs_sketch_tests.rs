@@ -269,6 +269,11 @@ fn create_sketch_on_a_cylinder_s_side_and_extrude_wraps_it_round() {
     h.app.start("solid.extrude");
     h.frames(3);
     assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Extrude { .. })));
+    // And Emboss on it starts on Straight: the plain emboss unless Follow is chosen.
+    h.app.dialog = None;
+    h.app.start("solid.emboss");
+    h.frames(3);
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { follow: false, .. })), "a flat plane's sketch goes straight");
 }
 
 /// New Sketch on a ball seen from the top, clicked off its middle: the sketch lies on the plane
@@ -304,7 +309,7 @@ fn create_sketch_on_a_ball_faces_the_view_and_lands_on_the_ball() {
     h.app.run("sketch.rectangle.two_point", json!({"p0":[-4,-3],"p1":[4,3]})).unwrap();
     h.app.start("solid.extrude");
     h.frames(3);
-    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { .. })), "Extrude opens Emboss");
+    assert!(matches!(h.app.dialog.as_ref().map(|d| &d.kind), Some(Kind::Emboss { follow: true, .. })), "Extrude opens Emboss, following the ball");
     assert_eq!(h.app.dialog.as_ref().unwrap().inputs[0].items, vec![Sel::Profile { sketch: id, index: 0 }]);
 }
 
