@@ -612,14 +612,32 @@ pub(crate) fn emboss_in_place(
         return Err(fail("the faces are in no shell"));
     }
     let out = crate::record::rebuilt(Solid::new_unchecked(shells), &[&body.solid], &rec)?;
-    let problems = out.validity();
+    // Sound as a solid ([`Body::validity`]'s checks, its volume measured once for both checks
+    // below: measuring is most of the time an emboss in place takes).
+    let mut problems: Vec<String> = out
+        .solid
+        .boundaries()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, sh)| {
+            let c = sh.shell_condition();
+            (c != truck_topology::shell::ShellCondition::Closed).then(|| format!("shell {i} is {c:?}, not closed"))
+        })
+        .collect();
+    let missing = out.unmeshed_faces();
+    if missing > 0 {
+        problems.push(format!("{missing} face(s) don't mesh"));
+    }
     if !problems.is_empty() {
         return Err(fail(&problems.join("; ")));
     }
+    let after = crate::measure_mass(&out)?.volume;
+    if !(after.is_finite() && after > 0.0) {
+        return Err(fail(&format!("volume {after}")));
+    }
     // The volume changes the right way, by about the profiles' area times the depth (more on a
     // slope, where the part is deeper along the sketch normal than across the faces).
-    let before = crate::measure(body)?.volume;
-    let after = crate::measure(&out)?.volume;
+    let before = crate::measure_mass(body)?.volume;
     let plain: f64 = regions.iter().map(|r| r.area().abs()).sum::<f64>() * depth.abs();
     let change = (after - before) * depth.signum();
     if !(change > plain * 0.8 && change < plain * 60.0 + 1e-6) {

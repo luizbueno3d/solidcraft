@@ -28,6 +28,9 @@ const SAMPLES: usize = 200_000;
 fn landing(body: &Body, plane: &Plane, regions: &[Region2], all: bool) -> Result<(Vec<usize>, f64, f64)> {
     let size = body.size();
     let mesh = body.tessellate((size * 2e-4).clamp(1e-4, 0.05))?;
+    // Thousands of rays (a word's letters have hundreds of points each): through an index of
+    // the facets, not past every one of them.
+    let index = solidcraft_geom::MeshIndex::new(&mesh);
     let n = plane.normal();
     let top = mesh.positions.iter().map(|p| plane.height(*p)).fold(0.0_f64, f64::max) + size + 1.0;
     let tol = (size * 1e-3).clamp(1e-3, 0.1);
@@ -44,7 +47,7 @@ fn landing(body: &Body, plane: &Plane, regions: &[Region2], all: bool) -> Result
         let hair = (size * 1e-7).max(1e-9);
         let hit = [Vec2::new(0.0, 0.0), Vec2::new(hair, hair * 0.37), Vec2::new(hair * -0.53, -hair)]
             .iter()
-            .filter_map(|d| mesh.raycast(plane.to_world(p + *d) + n * top, n * -1.0))
+            .filter_map(|d| index.raycast(&mesh, plane.to_world(p + *d) + n * top, n * -1.0))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((t, tri)) = hit else {
             return if all { Err(fail("the profile must lie over the body, seen square to the sketch")) } else { Ok(()) };
