@@ -39,8 +39,14 @@ fn landing(body: &Body, plane: &Plane, regions: &[Region2], all: bool) -> Result
         if seen > SAMPLES {
             return Err(fail("the profiles are too detailed"));
         }
-        let from = plane.to_world(p) + n * top;
-        let Some((t, tri)) = mesh.raycast(from, n * -1.0) else {
+        // Three rays a hair apart, the nearest hit taken: one cast exactly along an edge
+        // between two faces' facets can slip between them.
+        let hair = (size * 1e-7).max(1e-9);
+        let hit = [Vec2::new(0.0, 0.0), Vec2::new(hair, hair * 0.37), Vec2::new(hair * -0.53, -hair)]
+            .iter()
+            .filter_map(|d| mesh.raycast(plane.to_world(p + *d) + n * top, n * -1.0))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((t, tri)) = hit else {
             return if all { Err(fail("the profile must lie over the body, seen square to the sketch")) } else { Ok(()) };
         };
         let face = *mesh.tri_face.get(tri).ok_or_else(|| fail("the body's mesh has no face there"))? as usize;
@@ -115,11 +121,26 @@ pub fn emboss_projected(body: &Body, plane: &Plane, regions: &[Region2], depth: 
             Some(crate::FaceSurface::Plane { .. } | crate::FaceSurface::Cylinder { .. } | crate::FaceSurface::Sphere { .. })
         )
     });
+    let groups = smooth_groups(body, &faces);
+    // Over faces that meet smoothly the part is built in place, with no boolean: much the
+    // quickest. Where it cannot be (an outline off them, a sunk part running into the rest of
+    // the body), it goes the ways below.
+    if groups.len() == 1
+        && let Ok(done) = crate::guard("emboss", || emboss_fitted(body, plane, regions, depth, low, high, &groups, true))
+    {
+        return Ok(done);
+    }
+    // Profiles over different faces, each over one of them (the letters of a word on a ball's
+    // patches): built in place a face at a time.
+    if regions.len() > 1
+        && let Some(done) = in_place_by_face(body, plane, regions, depth)
+    {
+        return Ok(done);
+    }
     let whole = whole_moved(body, depth);
     let exact = exact || whole.is_some();
     let layered = || crate::guard("emboss", || emboss_layered(body, plane, regions, depth, &faces, low, high, whole.as_ref()));
-    let groups = smooth_groups(body, &faces);
-    let fitted = || crate::guard("emboss", || emboss_fitted(body, plane, regions, depth, low, high, &groups));
+    let fitted = || crate::guard("emboss", || emboss_fitted(body, plane, regions, depth, low, high, &groups, false));
     // Across a sharp edge only the fitted surfaces can follow: one for each side of it.
     if groups.len() > 1 {
         // The layer of faces that do not meet smoothly comes apart at their edges: only flat
@@ -131,6 +152,31 @@ pub fn emboss_projected(body: &Body, plane: &Plane, regions: &[Region2], depth: 
     } else {
         fitted().or_else(|e| layered().map_err(|_| e))
     }
+}
+
+/// `regions` built in place ([`crate::emboss_in_place`]) the profiles over each face of `body`
+/// at a time, when every profile lies over one face; `None` where any cannot be.
+fn in_place_by_face(body: &Body, plane: &Plane, regions: &[Region2], depth: f64) -> Option<Body> {
+    let mut by_face: Vec<(usize, Vec<Region2>)> = Vec::new();
+    for region in regions {
+        let (faces, _, _) = landing(body, plane, std::slice::from_ref(region), true).ok()?;
+        let [face] = faces.as_slice() else { return None };
+        match by_face.iter_mut().find(|(f, _)| f == face) {
+            Some((_, group)) => group.push(region.clone()),
+            None => by_face.push((*face, vec![region.clone()])),
+        }
+    }
+    let mut current = body.clone();
+    for (_, group) in &by_face {
+        // Faces are numbered afresh in each result: the group's face is found again.
+        let (faces, low, high) = landing(&current, plane, group, true).ok()?;
+        if faces.len() != 1 {
+            return None;
+        }
+        let groups = smooth_groups(&current, &faces);
+        current = crate::guard("emboss", || emboss_fitted(&current, plane, group, depth, low, high, &groups, true)).ok()?;
+    }
+    Some(current)
 }
 
 /// `body` grown (`depth > 0`) or shrunk by `depth` all round, when it is one smooth closed
@@ -151,7 +197,9 @@ fn whole_moved(body: &Body, depth: f64) -> Option<Body> {
     if let Some(&(center, axis, major, minor)) = rings.first()
         && rings.len() == count
     {
-        let same = rings.iter().all(|(c, a, ma, mi)| c.dist(center) < 1e-6 && a.dot(axis) > 1.0 - 1e-9 && (ma - major).abs() < 1e-6 && (mi - minor).abs() < 1e-6);
+        let same = rings
+            .iter()
+            .all(|(c, a, ma, mi)| c.dist(center) < 1e-6 && a.dot(axis) > 1.0 - 1e-9 && (ma - major).abs() < 1e-6 && (mi - minor).abs() < 1e-6);
         let tube = minor + depth;
         if !(same && major > 0.0 && tube > 1e-3 && major - tube > 1e-3) {
             return None;
@@ -169,7 +217,16 @@ fn whole_moved(body: &Body, depth: f64) -> Option<Body> {
 
 /// The part cut from a layer of the faces under the profiles (see the module's notes).
 #[allow(clippy::too_many_arguments)]
-fn emboss_layered(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, faces: &[usize], low: f64, high: f64, whole: Option<&Body>) -> Result<Body> {
+fn emboss_layered(
+    body: &Body,
+    plane: &Plane,
+    regions: &[Region2],
+    depth: f64,
+    faces: &[usize],
+    low: f64,
+    high: f64,
+    whole: Option<&Body>,
+) -> Result<Body> {
     let d = depth.abs();
     // The layer starts this far on the other side of the surface.
     let lap = (d * 0.1).clamp(0.02, 0.5);
@@ -184,7 +241,8 @@ fn emboss_layered(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, f
             let pieces: Vec<Body> = crate::extrude(plane, regions, low - margin, high + margin)?
                 .iter()
                 .map(|prism| {
-                    boolean(prism, moved, if depth > 0.0 { BoolOp::Intersect } else { BoolOp::Cut })?.ok_or_else(|| fail("the profile does not meet the body"))
+                    boolean(prism, moved, if depth > 0.0 { BoolOp::Intersect } else { BoolOp::Cut })?
+                        .ok_or_else(|| fail("the profile does not meet the body"))
                 })
                 .collect::<Result<_>>()?;
             let join = |to: &Body, piece: &Body| {
@@ -203,7 +261,8 @@ fn emboss_layered(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, f
         }
     }
     let start = if depth > 0.0 { -lap } else { lap };
-    let sheet = crate::offset_surface(body, faces, start, FIT).map_err(|e| fail(&format!("the faces under the profile cannot be offset by this depth ({e})")))?;
+    let sheet = crate::offset_surface(body, faces, start, FIT)
+        .map_err(|e| fail(&format!("the faces under the profile cannot be offset by this depth ({e})")))?;
     let layer = crate::thicken(&sheet, if depth > 0.0 { d + lap } else { -(d + lap) }, false)
         .map_err(|e| fail(&format!("the faces under the profile cannot be offset by this depth ({e})")))?;
     let margin = d + 2.0 * lap + body.size() * 0.01 + 0.1;
@@ -277,8 +336,20 @@ fn smooth_groups(body: &Body, faces: &[usize]) -> Vec<Vec<usize>> {
 /// profiles cross a sharp edge) each set gets its own surface, run on past the edge, and its
 /// own block; the blocks are joined or intersected as the edge folds, so the moved faces meet
 /// in a sharp edge of their own, as the body's faces do.
+///
+/// `in_place`: only the part built in place on the one face under the profiles
+/// ([`crate::emboss_in_place`]), with no boolean; an error where it cannot be built so.
 #[allow(clippy::too_many_arguments)]
-fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, low: f64, high: f64, groups: &[Vec<usize>]) -> Result<Body> {
+fn emboss_fitted(
+    body: &Body,
+    plane: &Plane,
+    regions: &[Region2],
+    depth: f64,
+    low: f64,
+    high: f64,
+    groups: &[Vec<usize>],
+    in_place: bool,
+) -> Result<Body> {
     use crate::body::{from_p3, p3, v3};
     use crate::build::NetFit;
     use mt::ParametricSurface;
@@ -335,7 +406,8 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
             }
         }
         let weights = [(b - hit).cross(c - hit).len(), (c - hit).cross(a - hit).len(), (a - hit).cross(b - hit).len()];
-        let smooth = corners.iter().zip(weights).filter_map(|(i, w)| mesh.normals.get(*i as usize).map(|m| *m * w)).fold(Vec3::ZERO, |sum, m| sum + m);
+        let smooth =
+            corners.iter().zip(weights).filter_map(|(i, w)| mesh.normals.get(*i as usize).map(|m| *m * w)).fold(Vec3::ZERO, |sum, m| sum + m);
         Some((hit, smooth.normalized().filter(|m| m.dot(flat) > 0.0).unwrap_or(flat), index))
     };
     // The height over the sketch plane of the moved surface, over the sketch point `q`: the
@@ -398,8 +470,10 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
                 let q = plane.to_world(at(i as f64 / CELLS as f64, j as f64 / CELLS as f64));
                 (point + normal * depth - q).dot(normal) / normal.dot(n)
             };
-            let grid = solidcraft_geom::Grid::from_fn([CELLS + 1, CELLS + 1], |i, j| plane.to_world(at(i as f64 / CELLS as f64, j as f64 / CELLS as f64)) + n * h(i, j))
-                .ok_or_else(|| fail("the profiles are too large"))?;
+            let grid = solidcraft_geom::Grid::from_fn([CELLS + 1, CELLS + 1], |i, j| {
+                plane.to_world(at(i as f64 / CELLS as f64, j as f64 / CELLS as f64)) + n * h(i, j)
+            })
+            .ok_or_else(|| fail("the profiles are too large"))?;
             let fit = crate::build::interpolate_net(&grid).ok_or_else(|| fail("the surface under the profile cannot be fitted"))?;
             let ends = [h(0, 0), h(CELLS, 0), h(0, CELLS), h(CELLS, CELLS)];
             return Ok(Some((fit, ends.iter().copied().fold(f64::INFINITY, f64::min), ends.iter().copied().fold(f64::NEG_INFINITY, f64::max))));
@@ -417,7 +491,9 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
             let (centre, axis, radius) = rounds.first().copied().filter(|_| rounds.len() == g.len())?;
             // From a point of the axis to the surface, across the axis.
             let across = |p: Vec3| axis.map_or(p - centre, |a| (p - centre) - a * (p - centre).dot(a));
-            let same = rounds.iter().all(|(c, a, r)| (r - radius).abs() < 1e-6 && across(*c).len() < 1e-6 && a.zip(axis).is_none_or(|(a, b)| a.dot(b).abs() > 1.0 - 1e-9));
+            let same = rounds.iter().all(|(c, a, r)| {
+                (r - radius).abs() < 1e-6 && across(*c).len() < 1e-6 && a.zip(axis).is_none_or(|(a, b)| a.dot(b).abs() > 1.0 - 1e-9)
+            });
             // Bulging towards the sketch (a ball, a shaft) or hollow (a bowl, a bore): by a
             // point of the set and its outward normal.
             let (hit, normal) = (0..=8)
@@ -548,7 +624,8 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
                 mt::Edge::try_new(a, b, mt::Curve::BSplineCurve(c)).map_err(|e| fail(&format!("the surface under the profile cannot be built ({e})")))
             };
             // Counter-clockwise in the surface's own (sketch x, sketch y) space.
-            let wire: mt::Wire = vec![edge(&c00, &c10, v0)?, edge(&c10, &c11, u1)?, edge(&c01, &c11, v1)?.inverse(), edge(&c00, &c01, u0)?.inverse()].into();
+            let wire: mt::Wire =
+                vec![edge(&c00, &c10, v0)?, edge(&c10, &c11, u1)?, edge(&c01, &c11, v1)?.inverse(), edge(&c00, &c01, u0)?.inverse()].into();
             let face = mt::Face::try_new(vec![wire], mt::Surface::BSplineSurface(surface))
                 .map_err(|e| fail(&format!("the surface under the profile cannot be built ({e})")))?;
             let from = if over { face } else { mt::builder::translated(&face, v3(n * -length)) };
@@ -570,10 +647,22 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
         for prism in prisms {
             let piece = if within { boolean(block, prism, BoolOp::Intersect)? } else { boolean(prism, block, BoolOp::Cut)? }
                 .ok_or_else(|| fail("the profile does not meet the body"))?;
-            result = boolean(&result, &piece, if depth > 0.0 { BoolOp::Union } else { BoolOp::Cut })?.ok_or_else(|| fail("nothing of the body would be left"))?;
+            result = boolean(&result, &piece, if depth > 0.0 { BoolOp::Union } else { BoolOp::Cut })?
+                .ok_or_else(|| fail("nothing of the body would be left"))?;
         }
         Ok(result)
     };
+    if in_place {
+        // The face's own surface moved, run on past the face where the rectangle hangs over
+        // it (exactly for a flat face or a ball), and the part made on the face itself.
+        let [only] = groups else { return Err(fail("the profiles are not over faces that meet smoothly")) };
+        let (lo, hi) = (Vec2::new(lo.x - clear, lo.y - clear), Vec2::new(hi.x + clear, hi.y + clear));
+        let reach = 3.0 * d + 1.0 + size * 0.1;
+        let (fit, _, _) = fit_one(Some(0), lo, hi, Some((low - reach, high + reach)))?.ok_or_else(|| fail("the profile is not over the body"))?;
+        let ray = |from: Vec3, along: Vec3| index.raycast(&mesh, from, along).and_then(|(t, tri)| mesh.tri_face.get(tri).map(|f| (t, *f as usize)));
+        let ground = crate::emboss_in_place::Ground { under: &under, ray: &ray, near: facets * 20.0 + 1e-6 };
+        return crate::emboss_in_place::emboss_in_place(body, plane, regions, depth, only, &fit.surface, lo, hi, &ground);
+    }
     let (block, prisms, within) = if groups.len() < 2 {
         let (lo, hi) = (Vec2::new(lo.x - clear, lo.y - clear), Vec2::new(hi.x + clear, hi.y + clear));
         let (fit, least, most) = fit_one(None, lo, hi, None)?.ok_or_else(|| fail("the profile is not over the body"))?;
@@ -652,8 +741,20 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
             // The prisms run from inside the body (a raised part) or from under the surfaces,
             // to over the surfaces or clear of the body (a sunk part). An end that is cut off
             // lies inside the blocks, whose far ends lie past it.
-            let from = if depth > 0.0 { under_all } else if within { least - 1.0 } else { least - lap };
-            let to = if depth < 0.0 { over_all } else if within { most + 1.0 } else { most + lap };
+            let from = if depth > 0.0 {
+                under_all
+            } else if within {
+                least - 1.0
+            } else {
+                least - lap
+            };
+            let to = if depth < 0.0 {
+                over_all
+            } else if within {
+                most + 1.0
+            } else {
+                most + lap
+            };
             let joining = if over == outside { BoolOp::Union } else { BoolOp::Intersect };
             let mut joined: Option<Body> = None;
             for (k, (fit, least, most)) in fits.into_iter().enumerate() {
@@ -665,7 +766,9 @@ fn emboss_fitted(body: &Body, plane: &Plane, regions: &[Region2], depth: f64, lo
                 let block = block_of(fit, length, over)?;
                 joined = Some(match joined {
                     None => block,
-                    Some(so_far) => boolean(&so_far, &block, joining)?.ok_or_else(|| fail("the faces under the profile cannot be followed across their edge"))?,
+                    Some(so_far) => {
+                        boolean(&so_far, &block, joining)?.ok_or_else(|| fail("the faces under the profile cannot be followed across their edge"))?
+                    }
                 });
             }
             Ok((joined.ok_or_else(|| fail("the profile is not over the body"))?, prisms_of(from, to)?, within))
@@ -734,7 +837,9 @@ mod tests {
     #[test]
     fn a_profile_over_a_ring_a_cone_and_a_free_form_face_follows_them() {
         use solidcraft_geom::Seg2;
-        let turned = |outer: Loop2| crate::revolve(&Plane::XZ, &[Region2 { outer, holes: vec![] }], Vec2::ZERO, Vec2::Y, std::f64::consts::TAU).unwrap().pop().unwrap();
+        let turned = |outer: Loop2| {
+            crate::revolve(&Plane::XZ, &[Region2 { outer, holes: vec![] }], Vec2::ZERO, Vec2::Y, std::f64::consts::TAU).unwrap().pop().unwrap()
+        };
         let vase = turned(Loop2 {
             segs: vec![
                 Seg2::Line { a: Vec2::new(0., 0.), b: Vec2::new(15., 0.) },
@@ -801,7 +906,14 @@ mod tests {
         // cosine), a point in the raised part alone and one in the sunk part alone.
         let cases = [
             ("edge", &block, seen(Vec3::new(10., 0., 10.), Vec3::new(1., 0., 1.)), 0.5f64.sqrt(), Vec3::new(10.9, 0., 10.9), Vec3::new(9.5, 0., 9.5)),
-            ("corner", &block, seen(Vec3::new(10., 10., 10.), Vec3::new(1., 1., 1.)), (1f64 / 3.).sqrt(), Vec3::new(10.9, 10.9, 10.9), Vec3::new(9.7, 9.7, 9.7)),
+            (
+                "corner",
+                &block,
+                seen(Vec3::new(10., 10., 10.), Vec3::new(1., 1., 1.)),
+                (1f64 / 3.).sqrt(),
+                Vec3::new(10.9, 10.9, 10.9),
+                Vec3::new(9.7, 9.7, 9.7),
+            ),
             ("inside", &angle, seen(Vec3::new(0., 0., 5.), Vec3::new(-1., 0., 1.)), 0.5f64.sqrt(), Vec3::new(-0.9, 0., 6.5), Vec3::new(0.5, 0., 4.5)),
             ("rim", &drum, seen(Vec3::new(10., 0., 20.), Vec3::new(1., 0., 1.)), 0.5f64.sqrt(), Vec3::new(10.8, 0., 20.8), Vec3::new(9.6, 0., 19.6)),
         ];
@@ -847,5 +959,122 @@ mod tests {
         let before = angle.tessellate_with(1e-3, true).unwrap().measure().volume;
         assert!((mesh.measure().volume - before - 24.).abs() < 0.3, "{}", mesh.measure().volume - before);
         assert!(mesh.contains(Vec3::new(-2., 0., 5.5)) && mesh.contains(Vec3::new(2., 0., 15.5)) && !mesh.contains(Vec3::new(-2., 0., 6.5)));
+    }
+
+    /// A block with a wave on top (a spline extruded), as a sketch drawn over it sees it.
+    fn wave() -> Body {
+        use solidcraft_geom::Seg2;
+        let side = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+        let outer = Loop2 {
+            segs: vec![
+                Seg2::Line { a: Vec2::new(0., 0.), b: Vec2::new(60., 0.) },
+                Seg2::Line { a: Vec2::new(60., 0.), b: Vec2::new(60., 24.) },
+                Seg2::Cubic { p0: Vec2::new(60., 24.), p1: Vec2::new(40., 34.), p2: Vec2::new(20., 10.), p3: Vec2::new(0., 20.) },
+                Seg2::Line { a: Vec2::new(0., 20.), b: Vec2::new(0., 0.) },
+            ],
+        };
+        crate::extrude(&side, &[Region2 { outer, holes: vec![] }], -40., 0.).unwrap().pop().unwrap()
+    }
+
+    /// A block whose wave is two spline pieces meeting smoothly at x = 30 (two faces), as a
+    /// sketched spline through several points makes it.
+    fn two_piece_wave() -> Body {
+        use solidcraft_geom::Seg2;
+        let side = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+        // Tangent at the join: (-10, 0) from either side, so the faces meet smoothly.
+        let outer = Loop2 {
+            segs: vec![
+                Seg2::Line { a: Vec2::new(0., 0.), b: Vec2::new(60., 0.) },
+                Seg2::Line { a: Vec2::new(60., 0.), b: Vec2::new(60., 24.) },
+                Seg2::Cubic { p0: Vec2::new(60., 24.), p1: Vec2::new(50., 30.), p2: Vec2::new(40., 22.), p3: Vec2::new(30., 22.) },
+                Seg2::Cubic { p0: Vec2::new(30., 22.), p1: Vec2::new(20., 22.), p2: Vec2::new(10., 14.), p3: Vec2::new(0., 20.) },
+                Seg2::Line { a: Vec2::new(0., 20.), b: Vec2::new(0., 0.) },
+            ],
+        };
+        crate::extrude(&side, &[Region2 { outer, holes: vec![] }], -40., 0.).unwrap().pop().unwrap()
+    }
+
+    /// A profile across the smooth join of two faces (a wave of two spline pieces) is built in
+    /// place too: both faces are cut along the outline where it crosses the edge between them.
+    #[test]
+    fn a_profile_across_two_smooth_faces_is_built_in_place() {
+        let body = two_piece_wave();
+        let before = body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let over = Plane { origin: Vec3::new(0., 0., 40.), ..Plane::XY };
+        let ring = Region2 { outer: Loop2::circle(Vec2::new(30., 20.), 6.), holes: vec![Loop2::circle(Vec2::new(30., 20.), 3.).reversed()] };
+        let shapes = [
+            ("circle", Region2 { outer: Loop2::circle(Vec2::new(30., 20.), 5.), holes: vec![] }),
+            ("rectangle", rect(22., 14., 14., 10.)),
+            ("ring", ring),
+            (
+                "hole across",
+                Region2 { outer: Loop2::circle(Vec2::new(31., 20.), 6.), holes: vec![Loop2::circle(Vec2::new(30.5, 20.), 2.).reversed()] },
+            ),
+        ];
+        for (name, region) in shapes {
+            for depth in [1.0, -1.0] {
+                let (faces, low, high) = landing(&body, &over, std::slice::from_ref(&region), true).unwrap();
+                assert!(faces.len() >= 2, "{name}: across the join: {faces:?}");
+                let groups = smooth_groups(&body, &faces);
+                assert_eq!(groups.len(), 1, "{name}: {faces:?} {groups:?}");
+                let started = std::time::Instant::now();
+                let (quick, times) =
+                    crate::profile::capture(|| emboss_fitted(&body, &over, std::slice::from_ref(&region), depth, low, high, &groups, true));
+                let quick = quick.unwrap_or_else(|e| panic!("{name} {depth}: {e}"));
+                let took = started.elapsed();
+                eprintln!("in place across two faces, {name} {depth}: {took:?}, {} faces", quick.solid.face_iter().count());
+                assert_eq!(times.boolean_ms, 0.0, "{name} {depth}: no boolean runs");
+                assert_eq!(quick.shell_count(), 1, "{name} {depth}");
+                assert!(quick.validity().is_empty(), "{name} {depth}: {:?}", quick.validity());
+                let slow = emboss_fitted(&body, &over, std::slice::from_ref(&region), depth, low, high, &groups, false).unwrap();
+                let (a, b) = (
+                    quick.tessellate_with(1e-3, true).unwrap().measure().volume - before,
+                    slow.tessellate_with(1e-3, true).unwrap().measure().volume - before,
+                );
+                assert!(a * depth > 0.0 && (a - b).abs() < 0.01 * b.abs() + 0.05, "{name} {depth}: in place {a}, by booleans {b}");
+            }
+        }
+    }
+
+    /// A profile over one free-form face is built on the face in place, with no boolean: in
+    /// well under a second, the same part as the booleans make, raised or sunk, a circle, a
+    /// rectangle and a ring (a profile with a hole) alike.
+    #[test]
+    fn a_profile_on_one_free_form_face_is_built_in_place() {
+        let body = wave();
+        let before = body.tessellate_with(1e-3, true).unwrap().measure().volume;
+        let over = Plane { origin: Vec3::new(0., 0., 40.), ..Plane::XY };
+        let ring = Region2 { outer: Loop2::circle(Vec2::new(30., 20.), 6.), holes: vec![Loop2::circle(Vec2::new(30., 20.), 3.).reversed()] };
+        let shapes = [
+            ("circle", Region2 { outer: Loop2::circle(Vec2::new(30., 20.), 5.), holes: vec![] }),
+            ("rectangle", rect(22., 14., 14., 10.)),
+            ("ring", ring),
+        ];
+        for (name, region) in shapes {
+            for depth in [1.0, -1.0] {
+                let (_, low, high) = landing(&body, &over, std::slice::from_ref(&region), true).unwrap();
+                let groups = smooth_groups(&body, &landing(&body, &over, std::slice::from_ref(&region), true).unwrap().0);
+                let started = std::time::Instant::now();
+                let (quick, times) =
+                    crate::profile::capture(|| emboss_fitted(&body, &over, std::slice::from_ref(&region), depth, low, high, &groups, true));
+                let quick = quick.unwrap_or_else(|e| panic!("{name} {depth}: {e}"));
+                let took = started.elapsed();
+                eprintln!("in place, {name} {depth}: {took:?}, {} faces", quick.solid.face_iter().count());
+                assert_eq!(times.boolean_ms, 0.0, "{name} {depth}: no boolean runs");
+                assert_eq!(quick.shell_count(), 1, "{name} {depth}");
+                assert!(quick.validity().is_empty(), "{name} {depth}: {:?}", quick.validity());
+                let slow = emboss_fitted(&body, &over, std::slice::from_ref(&region), depth, low, high, &groups, false).unwrap();
+                let (a, b) = (
+                    quick.tessellate_with(1e-3, true).unwrap().measure().volume - before,
+                    slow.tessellate_with(1e-3, true).unwrap().measure().volume - before,
+                );
+                assert!(a * depth > 0.0 && (a - b).abs() < 0.01 * b.abs() + 0.05, "{name} {depth}: in place {a}, by booleans {b}");
+                // And emboss itself takes it, with no boolean.
+                let (out, times) = crate::profile::capture(|| emboss_projected(&body, &over, std::slice::from_ref(&region), depth));
+                let out = out.unwrap();
+                assert_eq!(times.boolean_ms, 0.0, "{name} {depth}: no boolean runs");
+                assert!((out.tessellate_with(1e-3, true).unwrap().measure().volume - before - a).abs() < 1e-6, "{name} {depth}");
+            }
+        }
     }
 }

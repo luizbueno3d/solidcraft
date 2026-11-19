@@ -42,6 +42,7 @@ mod distance;
 #[cfg(test)]
 mod edge_polyline_tests;
 mod emboss;
+mod emboss_in_place;
 mod emboss_onto;
 mod face_params;
 #[cfg(test)]

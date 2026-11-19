@@ -127,6 +127,13 @@ fn region_wires(plane: &Plane, r: &NumberedRegion) -> Result<Vec<ProfileWire>> {
         .collect()
 }
 
+/// The edges of each loop of a region on `plane`, in wire order, oriented as the builders build
+/// them.
+pub(crate) fn region_loop_edges(plane: &Plane, r: &Region2) -> Result<Vec<Vec<mt::Edge>>> {
+    region_ok(r)?;
+    Ok(region_wires(plane, &oriented(r)?)?.into_iter().map(|w| w.edges.into_iter().map(|e| e.edge).collect()).collect())
+}
+
 /// The wires alone.
 fn wires_of(profile: &[ProfileWire]) -> Vec<mt::Wire> {
     profile.iter().map(|p| p.wire.clone()).collect()
