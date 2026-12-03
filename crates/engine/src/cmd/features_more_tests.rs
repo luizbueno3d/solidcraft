@@ -617,6 +617,19 @@ fn a_sketch_on_a_cylinder_s_side_wraps_text_and_curves_round_it() {
     assert!((volume(&loaded) - before - grown).abs() < 1e-3);
     // A pick off every face is still refused.
     assert!(s.execute("sketch.create", &json!({"plane":{"face":[50,50,50]}})).is_err());
+    // A longer line wraps wherever it is started, over the wall's seams too, raised or sunk.
+    for (side, mode) in [([10, 0, 10], "emboss"), ([0, -10, 10], "deboss"), ([-10, 0, 10], "emboss"), ([0, 10, 10], "deboss")] {
+        let mut s = Session::default();
+        run(&mut s, "solid.cylinder", json!({"radius":"10 mm","height":"20 mm","body_name":"Drum"}));
+        run(&mut s, "sketch.create", json!({"plane":{"face":side},"name":"Line"}));
+        run(&mut s, "sketch.text", json!({"text":"It works!","at":[-12,-2],"height":4}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.emboss", json!({"sketch":"Line","profiles":"all","depth":0.5,"mode":mode}));
+        assert!(s.model.results.iter().all(|f| f.error.is_none()), "{side:?}: {:?}", s.model.results);
+        let changed = volume(&s) - before;
+        assert!(if mode == "emboss" { changed > 3.0 } else { changed < -3.0 }, "{side:?} {mode}: {changed}");
+        assert_eq!(s.model.state().body("Drum").unwrap().body.shell_count(), 1);
+    }
 }
 
 #[test]

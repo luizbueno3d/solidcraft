@@ -247,7 +247,7 @@ pub(in crate::cmd) fn curved(s: &Session, value: &Value, cmd: &str) -> Result<Op
     if !face.is_round_face(&state) {
         return Ok(None);
     }
-    let plane = PlaneRef::Tangent { face: Box::new(face), at };
+    let plane = PlaneRef::Tangent { face: Box::new(face), at, reference: None, angle: None };
     let (vals, _) = s.doc.param_values();
     Ok(s.doc.resolve_plane_in(&vals, &plane, 0, Some(&state)).is_ok().then_some(plane))
 }
